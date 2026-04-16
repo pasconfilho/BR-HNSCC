@@ -1,0 +1,468 @@
+# =============================================================================
+#  00_config.R — Shared Configuration, Themes, and Analysis Helpers
+#  HNSCC Survival Disparities in the Brazilian Public Health System (SUS)
+#  IntegradorRHC/INCA · Analytic cohort 2010–2023
+#
+#  Source this file before running any other script.
+#
+#  Key methodological note (KM p-values):
+#  All Kaplan–Meier plots report the standard log-rank test (equal weights).
+#  Because n ≈ 147,000, even trivial differences yield p < 0.001; p-values
+#  are therefore supplemented with:
+#    (i)  Schoenfeld residuals test (cox.zph) for the proportional-hazards (PH)
+#         assumption — displayed in every figure caption.
+#    (ii) Restricted mean survival time (RMST) at 3 years — a summary measure
+#         that is valid regardless of whether PH holds and is directly
+#         interpretable as "life-years gained up to year 3."
+#  When the Schoenfeld test is significant (PH violated), RMST is the primary
+#  effect-size measure; the log-rank p-value remains for completeness.
+# =============================================================================
+
+# ── Package loading -----------------------------------------------------------
+suppressPackageStartupMessages({
+  library(foreign)
+  library(tidyverse)
+  library(lubridate)
+  library(janitor)
+  library(survival)
+  library(survminer)
+  library(gtsummary)
+  library(ggplot2)
+  library(patchwork)
+  library(viridis)
+  library(scales)
+  library(broom)
+  library(ggtext)
+  library(ggrepel)
+  library(geobr)
+  library(sf)
+})
+
+# ── Output directories --------------------------------------------------------
+for (d in c("output/figures", "output/figures/advanced",
+            "output/figures/sensitivity", "output/tables", "output/data")) {
+  dir.create(d, showWarnings = FALSE, recursive = TRUE)
+}
+
+# =============================================================================
+#  COLOR PALETTES  (colorblind-safe; verified with Coblis simulator)
+# =============================================================================
+
+PAL_TREATMENT <- c(
+  "Surgery (+-adj)"  = "#003C67",
+  "CT+RT"            = "#E6A817",
+  "RT alone"         = "#C0392B",
+  "CT alone"         = "#7F8C8D",
+  "None"             = "#BDC3C7"
+)
+
+PAL_REGION <- c(
+  "North"        = "#4E79A7",
+  "Northeast"    = "#F28E2B",
+  "Southeast"    = "#E15759",
+  "South"        = "#499894",
+  "Central-West" = "#59A14F"
+)
+
+PAL_STAGE <- c(
+  "0 (in situ)" = "#27AE60",
+  "I"           = "#2980B9",
+  "II"          = "#F39C12",
+  "III"         = "#E74C3C",
+  "IV"          = "#6E2222"
+)
+
+PAL_SITE <- c(
+  "Oral Cavity"  = "#003C67",
+  "Oropharynx"   = "#E6A817",
+  "Larynx"       = "#C0392B",
+  "Hypopharynx"  = "#1A7A8A",
+  "Nasopharynx"  = "#7F8C8D"
+)
+
+PAL_RACE <- c(
+  "White"       = "#003C67",
+  "Black/Brown" = "#E6A817",
+  "Other"       = "#7F8C8D"
+)
+
+PAL_EXPOSURE <- c(
+  "Never"        = "#27AE60",
+  "Former"       = "#F39C12",
+  "Current"      = "#C0392B",
+  "Former (alc)" = "#F39C12",
+  "Yes (alc)"    = "#C0392B"
+)
+
+# =============================================================================
+#  GGPLOT2 THEMES
+# =============================================================================
+
+# For pure ggplot2 objects (supports element_markdown)
+theme_pub <- theme_bw(base_size = 13) +
+  theme(
+    plot.title        = element_markdown(face = "bold", size = 14,
+                                         margin = margin(b = 4)),
+    plot.subtitle     = element_text(color = "grey35", size = 10,
+                                     margin = margin(b = 6)),
+    plot.caption      = element_text(color = "grey50", size = 8,
+                                     hjust = 0, margin = margin(t = 6)),
+    axis.title        = element_text(face = "bold", size = 12),
+    axis.text         = element_text(size = 11),
+    axis.line         = element_line(color = "grey30"),
+    panel.grid.major  = element_line(color = "grey92", linewidth = 0.4),
+    panel.grid.minor  = element_blank(),
+    panel.border      = element_blank(),
+    legend.position   = "right",
+    legend.title      = element_text(face = "bold", size = 11),
+    legend.text       = element_text(size = 10),
+    legend.background = element_rect(fill = "white", color = "grey85"),
+    strip.background  = element_rect(fill = "grey15", color = NA),
+    strip.text        = element_text(color = "white", face = "bold", size = 11),
+    plot.margin       = margin(12, 16, 12, 12)
+  )
+
+# For ggsurvplot objects — element_text (not element_markdown) prevents merge error
+theme_surv <- theme_bw(base_size = 13) +
+  theme(
+    plot.title        = element_text(face = "bold", size = 14,
+                                     margin = margin(b = 4)),
+    plot.subtitle     = element_text(color = "grey35", size = 10,
+                                     margin = margin(b = 6)),
+    plot.caption      = element_text(color = "grey50", size = 8, hjust = 0,
+                                     margin = margin(t = 6)),
+    axis.title        = element_text(face = "bold", size = 12),
+    axis.text         = element_text(size = 11),
+    axis.line         = element_line(color = "grey30"),
+    panel.grid.major  = element_line(color = "grey92", linewidth = 0.4),
+    panel.grid.minor  = element_blank(),
+    panel.border      = element_blank(),
+    legend.position   = "right",
+    legend.title      = element_text(face = "bold", size = 11),
+    legend.text       = element_text(size = 10),
+    legend.background = element_rect(fill = "white", color = "grey85"),
+    plot.margin       = margin(12, 16, 12, 12)
+  )
+
+# For small panels inside wrap_plots
+theme_mini <- theme_surv + theme(
+  plot.title      = element_text(size = 11, face = "bold"),
+  axis.title      = element_text(size = 9),
+  axis.text       = element_text(size = 8),
+  legend.text     = element_text(size = 7),
+  legend.position = "bottom",
+  legend.key.size = unit(0.35, "cm")
+)
+
+# For choropleth maps
+theme_map <- theme_void(base_size = 12) +
+  theme(
+    plot.title      = element_text(face = "bold", size = 14, hjust = 0.5),
+    plot.subtitle   = element_text(size = 10, color = "grey40", hjust = 0.5),
+    plot.caption    = element_text(size = 9, color = "grey50", hjust = 0),
+    legend.position = "right"
+  )
+
+# =============================================================================
+#  STUDY CONSTANTS
+# =============================================================================
+
+DATA_CUTOFF   <- as.Date("2023-12-31")
+MIN_N_STATE   <- 50L    # minimum cases per state for map calculations
+MIN_N_PANEL   <- 50L    # minimum cases per subgroup for KM panels
+RMST_TAU      <- 3      # RMST tau in years (applied to all KM plots)
+CAPTION_BASE  <- "Source: IntegradorRHC/INCA \u2022 Analytic cases 2010\u20132023"
+
+SITES_MAIN    <- c("Oral Cavity", "Oropharynx", "Larynx",
+                   "Hypopharynx", "Nasopharynx")
+SITES_FILES   <- c("oral_cavity", "oropharynx", "larynx",
+                   "hypopharynx", "nasopharynx")
+
+TOBACCO_LEVELS <- c("Never", "Former", "Current")
+ALCOHOL_LEVELS <- c("Never", "Former", "Yes")
+
+# =============================================================================
+#  INTERNAL HELPER: PROPORTIONAL HAZARDS TEST + RMST
+# =============================================================================
+
+#' Compute PH test (Schoenfeld) and RMST for a Surv formula
+#'
+#' @param formula Surv formula (same as passed to survfit / km_plot)
+#' @param data    Data frame (already filtered)
+#' @param tau     RMST time horizon in years
+#' @return Named list: ph_p (numeric), rmst_df (data.frame)
+.ph_rmst <- function(formula, data, tau = RMST_TAU) {
+  # --- Proportional hazards test via Schoenfeld residuals ---
+  ph_p <- tryCatch({
+    m   <- coxph(formula, data = data, ties = "efron")
+    zph <- cox.zph(m)
+    zph$table["GLOBAL", "p"]
+  }, error = function(e) NA_real_)
+
+  # --- Restricted mean survival time at tau years ---
+  rmst_df <- tryCatch({
+    f  <- survfit(formula, data = data)
+    sm <- summary(f, rmean = tau)
+    tbl <- sm$table
+    # Handles both 1-group and multi-group survfit objects
+    if (is.null(nrow(tbl))) tbl <- matrix(tbl, nrow = 1, dimnames = list(NULL, names(tbl)))
+    data.frame(
+      group  = gsub("^.*=", "", rownames(tbl)),
+      rmst   = round(tbl[, "rmean"],       3),
+      rmst_se = round(tbl[, "se(rmean)"],  3),
+      stringsAsFactors = FALSE
+    )
+  }, error = function(e) NULL)
+
+  list(ph_p = ph_p, rmst_df = rmst_df)
+}
+
+#' Format PH test result as a single annotation string
+.fmt_ph <- function(ph_p) {
+  if (is.na(ph_p)) return("")
+  flag <- if (ph_p < 0.05) "\u26a0 PH violated" else "PH not rejected"
+  sprintf("%s (Schoenfeld p = %s)", flag,
+          if (ph_p < 0.001) "<0.001" else sprintf("%.3f", ph_p))
+}
+
+#' Format RMST data.frame as a compact string
+.fmt_rmst <- function(rmst_df, tau = RMST_TAU) {
+  if (is.null(rmst_df) || nrow(rmst_df) == 0) return("")
+  vals <- sprintf("%s: %.2f yr", rmst_df$group, rmst_df$rmst)
+  sprintf("RMST at %d yr \u2014 %s", tau, paste(vals, collapse = " | "))
+}
+
+# =============================================================================
+#  FILE I/O HELPERS
+# =============================================================================
+
+#' Save a ggplot2 object as PNG
+save_plot <- function(plot, name, subdir = "", w = 14, h = 9, dpi = 300) {
+  path <- file.path("output/figures",
+                    if (nzchar(subdir)) subdir else ".",
+                    paste0(name, ".png"))
+  ggsave(path, plot, width = w, height = h, dpi = dpi, bg = "white")
+  message("  \u2713 Saved: ", basename(path))
+}
+
+#' Save a ggsurvplot object (with risk table) as PNG
+save_km <- function(km_obj, name, subdir = "", w = 14, h = 10, dpi = 300) {
+  path <- file.path("output/figures",
+                    if (nzchar(subdir)) subdir else ".",
+                    paste0(name, ".png"))
+  png(path, width = w * dpi, height = h * dpi, res = dpi)
+  print(km_obj)
+  dev.off()
+  message("  \u2713 Saved: ", basename(path))
+}
+
+#' Save a patchwork panel (uses theme guard to prevent element_markdown conflict)
+save_panel <- function(plot_list, name, title = "", subtitle = "",
+                        caption = "", ncol = 3, w = 18, h = 14) {
+  plot_list <- compact(plot_list)
+  if (length(plot_list) < 2) {
+    message("  \u26a0 Panel '", name, "' skipped \u2014 insufficient plots")
+    return(invisible(NULL))
+  }
+  old <- theme_get()
+  theme_set(theme_bw(base_size = 12))
+  p <- wrap_plots(plot_list, ncol = ncol) +
+    plot_annotation(
+      title = title, subtitle = subtitle, caption = caption,
+      theme = theme(
+        plot.title    = element_text(size = 14, face = "bold"),
+        plot.subtitle = element_text(size = 11, color = "grey40"),
+        plot.caption  = element_text(size = 9,  color = "grey50")
+      )
+    )
+  save_plot(p, name, w = w, h = h)
+  theme_set(old)
+}
+
+#' Export survival statistics table (1-yr, 3-yr, 5-yr + RMST) as CSV
+#'
+#' @param formula   Surv formula
+#' @param data      Data frame
+#' @param file_stem Filename stem (e.g. "01_km_treatment") — appended with "_stats.csv"
+#' @param tau       RMST time horizon (years)
+export_surv_stats <- function(formula, data, file_stem, tau = RMST_TAU) {
+  tryCatch({
+    fit <- survfit(formula, data = data)
+
+    # Survival at landmark times
+    s_times <- summary(fit, times = c(1, 3, 5), extend = TRUE)
+    surv_df <- data.frame(
+      group   = gsub("^.*=", "", s_times$strata),
+      time    = s_times$time,
+      surv    = round(s_times$surv,   3),
+      lower   = round(s_times$lower,  3),
+      upper   = round(s_times$upper,  3),
+      n_risk  = s_times$n.risk,
+      n_event = s_times$n.event
+    )
+
+    # RMST
+    ph <- .ph_rmst(formula, data, tau = tau)
+    rmst_df <- if (!is.null(ph$rmst_df)) {
+      ph$rmst_df |> mutate(ph_p = round(ph$ph_p, 4))
+    } else data.frame()
+
+    # Write
+    write_csv(surv_df, sprintf("output/tables/%s_surv_stats.csv", file_stem))
+    if (nrow(rmst_df) > 0)
+      write_csv(rmst_df, sprintf("output/tables/%s_rmst.csv", file_stem))
+
+    invisible(list(surv = surv_df, rmst = rmst_df, ph_p = ph$ph_p))
+  }, error = function(e) {
+    message("  \u26a0 export_surv_stats failed for ", file_stem, ": ", conditionMessage(e))
+    invisible(NULL)
+  })
+}
+
+# =============================================================================
+#  KAPLAN–MEIER PLOT FUNCTION (methodologically complete)
+# =============================================================================
+
+#' Build a standardized KM plot with PH test and RMST annotation
+#'
+#' @param formula      Surv formula
+#' @param data         Data frame (already filtered and droplevels'd)
+#' @param title        Plot title
+#' @param subtitle     Plot subtitle (study context)
+#' @param palette      Named or unnamed color vector (one per stratum)
+#' @param xlim         X-axis upper limit in years (default 5)
+#' @param break_by     X-axis break interval in years (default 1)
+#' @param risk_table   Logical — show risk table (default TRUE)
+#' @param pval_coord   Numeric(2) — position of log-rank p-value label
+#' @param tau_rmst     Time horizon for RMST in years (default RMST_TAU)
+#' @param export_stem  If non-NULL, export survival stats CSV with this stem
+#' @return ggsurvplot object (invisible: the ph_p attribute is also set)
+km_plot <- function(formula, data, title, subtitle = NULL,
+                    palette, xlim = 5, break_by = 1,
+                    risk_table = TRUE, pval_coord = c(0.3, 0.08),
+                    tau_rmst = RMST_TAU, export_stem = NULL) {
+
+  # --- survfit object ---------------------------------------------------------
+  fit      <- do.call(survfit, list(formula = formula, data = data))
+  leg_labs <- gsub("^.*=", "", names(fit$strata))
+
+  # --- PH test + RMST (see methodological note at top of file) ---------------
+  ph      <- .ph_rmst(formula, data, tau = tau_rmst)
+  ph_note <- .fmt_ph(ph$ph_p)
+  rmst_note <- .fmt_rmst(ph$rmst_df, tau = tau_rmst)
+
+  # Compose caption: RMST | PH note | data source
+  # RMST comes first because it is the primary effect-size measure
+  caption_parts <- c(rmst_note, ph_note, CAPTION_BASE)
+  full_caption  <- paste(caption_parts[nzchar(caption_parts)], collapse = "\n")
+
+  # Optional export
+  if (!is.null(export_stem)) {
+    export_surv_stats(formula, data, export_stem, tau = tau_rmst)
+  }
+
+  # --- Main ggsurvplot --------------------------------------------------------
+  gg <- ggsurvplot(
+    fit, data = data,
+    palette           = palette,
+    conf.int          = TRUE,
+    conf.int.alpha    = 0.12,
+    conf.int.style    = "ribbon",
+    risk.table        = risk_table,
+    risk.table.col    = "strata",
+    risk.table.height = 0.28,
+    risk.table.y.text = FALSE,
+    pval              = TRUE,
+    pval.size         = 3.8,
+    pval.coord        = pval_coord,
+    # Standard log-rank (equal weights) — appropriate for overall comparison.
+    # See caption for Schoenfeld PH test and RMST when PH is violated.
+    log.rank.weights  = "1",
+    xlim              = c(0, xlim),
+    break.time.by     = break_by,
+    xlab              = "Time since diagnosis (years)",
+    ylab              = "Overall Survival Probability",
+    surv.median.line  = "hv",
+    title             = title,
+    legend.title      = "",
+    legend.labs       = leg_labs,
+    ggtheme           = theme_surv,
+    fontsize          = 4,
+    censor            = TRUE,
+    censor.shape      = "|",
+    censor.size       = 2
+  )
+
+  # --- Post-process plot object -----------------------------------------------
+  gg$plot <- gg$plot +
+    labs(subtitle = subtitle, caption = full_caption) +
+    scale_y_continuous(
+      labels = percent_format(accuracy = 1),
+      limits = c(0, 1),
+      oob    = scales::squish
+    ) +
+    theme(
+      legend.position    = "right",
+      plot.caption       = element_text(size = 7.5, color = "grey45",
+                                        hjust = 0, lineheight = 1.3)
+    )
+
+  if (risk_table)
+    gg$table <- gg$table + theme(
+      axis.title.y = element_blank(),
+      plot.title   = element_text(size = 10, face = "bold", color = "grey30")
+    )
+
+  # Attach PH p-value as attribute (accessible via attr(obj, "ph_p"))
+  attr(gg, "ph_p")   <- ph$ph_p
+  attr(gg, "rmst_df") <- ph$rmst_df
+
+  gg
+}
+
+# =============================================================================
+#  MINI KM FOR COMPOSITE PANELS
+# =============================================================================
+
+#' Build a small KM for composite panels (no risk table, concise caption)
+#'
+#' @param formula     Surv formula
+#' @param data        Data frame
+#' @param title       Panel title
+#' @param palette     Color vector
+#' @param legend_labs Character vector of legend labels
+#' @param tau_rmst    Time horizon for RMST in years
+#' @return ggplot2 object (ggsurvplot$plot)
+km_mini <- function(formula, data, title, palette, legend_labs,
+                    tau_rmst = RMST_TAU) {
+  fit <- do.call(survfit, list(formula = formula, data = data))
+
+  # Brief PH note for caption (warning only if violated)
+  ph     <- .ph_rmst(formula, data, tau = tau_rmst)
+  ph_tag <- if (!is.na(ph$ph_p) && ph$ph_p < 0.05)
+    sprintf("[PH\u26a0 p=%s]",
+            if (ph$ph_p < 0.001) "<0.001" else sprintf("%.3f", ph$ph_p))
+  else ""
+
+  ggsurvplot(
+    fit, data = data,
+    palette          = palette,
+    conf.int         = TRUE, conf.int.alpha = 0.10,
+    pval             = TRUE, pval.size = 3,
+    risk.table       = FALSE,
+    xlim             = c(0, 5), break.time.by = 1,
+    surv.median.line = "hv",
+    xlab = "Years", ylab = "S(t)",
+    title        = if (nzchar(ph_tag)) paste(title, ph_tag) else title,
+    legend.title = "",
+    legend.labs  = legend_labs,
+    ggtheme      = theme_mini
+  )$plot +
+    scale_y_continuous(
+      labels = percent_format(accuracy = 1),
+      limits = c(0, 1),
+      oob    = scales::squish
+    )
+}
+
+message("Config loaded. Output directories ready.")
