@@ -10,8 +10,7 @@
 This repository contains the complete analysis pipeline for a nationwide
 population-based study of survival disparities in head and neck squamous cell
 carcinoma (HNSCC) within Brazil's public health system (SUS). The study uses
-hospital-based cancer registry data from the IntegradorRHC/INCA and targets
-publication in *The Lancet Regional Health – Americas*.
+hospital-based cancer registry data from the IntegradorRHC/INCA.
 
 The central analytic argument is framed around **structural disparities in
 treatment access and care-process metrics** across Brazilian regions — not raw
