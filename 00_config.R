@@ -94,6 +94,23 @@ PAL_EXPOSURE <- c(
   "Yes (alc)"    = "#C0392B"
 )
 
+# Canonical TTX palette — used consistently across all scripts.
+# Colour logic: green = within law, blue = within law (31-60 d),
+#               orange = borderline, red = non-compliant.
+# Replaces the previous two inconsistent inline definitions.
+PAL_TTX <- c(
+  "<=30 days"  = "#27AE60",   # well within 60-day mandate
+  "31-60 days" = "#2980B9",   # within mandate
+  "61-90 days" = "#F39C12",   # borderline violation
+  ">90 days"   = "#C0392B"    # clear violation
+)
+
+# ESMO-concordant treatment (binary: TRUE/FALSE)
+PAL_ADEQUACY <- c(
+  "TRUE"  = "#27AE60",   # ESMO-concordant
+  "FALSE" = "#C0392B"    # not concordant
+)
+
 # =============================================================================
 #  GGPLOT2 THEMES
 # =============================================================================
@@ -173,6 +190,14 @@ MIN_N_PANEL   <- 50L    # minimum cases per subgroup for KM panels
 RMST_TAU      <- 3      # RMST tau in years (applied to all KM plots)
 CAPTION_BASE  <- "Source: IntegradorRHC/INCA \u2022 Analytic cases 2010\u20132023"
 
+# Cox model reference region.
+# South is selected because it has the highest infrastructure parity among
+# Brazilian macro-regions and does not function as a major national oncological
+# hub (low referral betweenness centrality). This avoids conflating late-
+# diagnosis effects (North/Northeast) with referential bias (Southeast).
+# The factor level in rhc$region is set to South in 02_feature_engineering.R.
+REGION_REF    <- "South"
+
 SITES_MAIN    <- c("Oral Cavity", "Oropharynx", "Larynx",
                    "Hypopharynx", "Nasopharynx")
 SITES_FILES   <- c("oral_cavity", "oropharynx", "larynx",
@@ -191,29 +216,80 @@ ALCOHOL_LEVELS <- c("Never", "Former", "Yes")
 #' @param data    Data frame (already filtered)
 #' @param tau     RMST time horizon in years
 #' @return Named list: ph_p (numeric), rmst_df (data.frame)
+#'
+#' ROBUSTNESS NOTES:
+#'   1. Formula is reconstructed in the local environment via as.formula(deparse())
+#'      to prevent scoping failures when formulas are passed across function frames.
+#'      Without this, coxph() may fail to resolve variables even when data is correct.
+#'   2. The "GLOBAL" row and "p" column of cox.zph()$table are located by name
+#'      with fallbacks, because column naming varies across survival package versions.
+#'   3. Errors are printed (not silently swallowed) to allow diagnosis.
 .ph_rmst <- function(formula, data, tau = RMST_TAU) {
+  
+  # Reconstruct formula in local environment — prevents frame-scoping failures.
+  # as.formula(deparse(formula)) re-parses the formula string and binds it to
+  # the current environment where `data` is defined.
+  f_local <- tryCatch(
+    as.formula(deparse(formula), env = environment()),
+    error = function(e) formula   # fall back to original if deparsing fails
+  )
+  
   # --- Proportional hazards test via Schoenfeld residuals ---
   ph_p <- tryCatch({
-    m   <- coxph(formula, data = data, ties = "efron")
-    zph <- cox.zph(m)
-    zph$table["GLOBAL", "p"]
-  }, error = function(e) NA_real_)
-
+    m <- coxph(f_local, data = data, ties = "efron")
+    
+    # terms = FALSE: test each coefficient individually rather than grouping
+    # factor levels into a single term. This avoids a dimension-mismatch bug
+    # in survival 3.2.x–3.4.x where cox.zph(terms = TRUE) crashes with
+    # "length of 'dimnames' [1] not equal to array extent" when the model
+    # contains multi-level factor predictors.
+    # The GLOBAL p-value is unaffected by this choice.
+    zph <- tryCatch(
+      cox.zph(m, terms = FALSE),
+      error = function(e2) cox.zph(m)  # fallback if terms arg unsupported
+    )
+    tbl <- zph$table
+    
+    # Locate p-value column — "p" in survival >= 3.1, "Pr(>|z|)" in earlier
+    p_col <- intersect(c("p", "Pr(>|z|)"), colnames(tbl))
+    p_col <- if (length(p_col) > 0) p_col[1] else colnames(tbl)[ncol(tbl)]
+    
+    # Locate GLOBAL row; fall back to last row for single-covariate models
+    row_nm <- if ("GLOBAL" %in% rownames(tbl)) "GLOBAL" else rownames(tbl)[nrow(tbl)]
+    
+    as.numeric(tbl[row_nm, p_col])
+  }, error = function(e) {
+    message("    [ph_test error] ", conditionMessage(e))
+    NA_real_
+  })
+  
   # --- Restricted mean survival time at tau years ---
   rmst_df <- tryCatch({
-    f  <- survfit(formula, data = data)
+    f  <- survfit(f_local, data = data)
     sm <- summary(f, rmean = tau)
     tbl <- sm$table
-    # Handles both 1-group and multi-group survfit objects
-    if (is.null(nrow(tbl))) tbl <- matrix(tbl, nrow = 1, dimnames = list(NULL, names(tbl)))
+    
+    # survfit returns a vector (not matrix) for single-group models
+    if (is.null(nrow(tbl)))
+      tbl <- matrix(tbl, nrow = 1, dimnames = list(NULL, names(tbl)))
+    
+    # Column names vary: "rmean" / "*rmean" / "se(rmean)" across versions
+    rmean_col <- grep("rmean$",    colnames(tbl), value = TRUE)[1]
+    se_col    <- grep("se.rmean.", colnames(tbl), value = TRUE)[1]
+    
+    if (is.na(rmean_col)) stop("rmean column not found in survfit table")
+    
     data.frame(
-      group  = gsub("^.*=", "", rownames(tbl)),
-      rmst   = round(tbl[, "rmean"],       3),
-      rmst_se = round(tbl[, "se(rmean)"],  3),
+      group   = gsub("^.*=", "", rownames(tbl)),
+      rmst    = round(as.numeric(tbl[, rmean_col]), 3),
+      rmst_se = if (!is.na(se_col)) round(as.numeric(tbl[, se_col]), 3) else NA_real_,
       stringsAsFactors = FALSE
     )
-  }, error = function(e) NULL)
-
+  }, error = function(e) {
+    message("    [rmst error] ", conditionMessage(e))
+    NULL
+  })
+  
   list(ph_p = ph_p, rmst_df = rmst_df)
 }
 
@@ -258,7 +334,7 @@ save_km <- function(km_obj, name, subdir = "", w = 14, h = 10, dpi = 300) {
 
 #' Save a patchwork panel (uses theme guard to prevent element_markdown conflict)
 save_panel <- function(plot_list, name, title = "", subtitle = "",
-                        caption = "", ncol = 3, w = 18, h = 14) {
+                       caption = "", ncol = 3, w = 18, h = 14) {
   plot_list <- compact(plot_list)
   if (length(plot_list) < 2) {
     message("  \u26a0 Panel '", name, "' skipped \u2014 insufficient plots")
@@ -288,7 +364,7 @@ save_panel <- function(plot_list, name, title = "", subtitle = "",
 export_surv_stats <- function(formula, data, file_stem, tau = RMST_TAU) {
   tryCatch({
     fit <- survfit(formula, data = data)
-
+    
     # Survival at landmark times
     s_times <- summary(fit, times = c(1, 3, 5), extend = TRUE)
     surv_df <- data.frame(
@@ -300,18 +376,18 @@ export_surv_stats <- function(formula, data, file_stem, tau = RMST_TAU) {
       n_risk  = s_times$n.risk,
       n_event = s_times$n.event
     )
-
+    
     # RMST
     ph <- .ph_rmst(formula, data, tau = tau)
     rmst_df <- if (!is.null(ph$rmst_df)) {
       ph$rmst_df |> mutate(ph_p = round(ph$ph_p, 4))
     } else data.frame()
-
+    
     # Write
     write_csv(surv_df, sprintf("output/tables/%s_surv_stats.csv", file_stem))
     if (nrow(rmst_df) > 0)
       write_csv(rmst_df, sprintf("output/tables/%s_rmst.csv", file_stem))
-
+    
     invisible(list(surv = surv_df, rmst = rmst_df, ph_p = ph$ph_p))
   }, error = function(e) {
     message("  \u26a0 export_surv_stats failed for ", file_stem, ": ", conditionMessage(e))
@@ -341,26 +417,22 @@ km_plot <- function(formula, data, title, subtitle = NULL,
                     palette, xlim = 5, break_by = 1,
                     risk_table = TRUE, pval_coord = c(0.3, 0.08),
                     tau_rmst = RMST_TAU, export_stem = NULL) {
-
+  
   # --- survfit object ---------------------------------------------------------
   fit      <- do.call(survfit, list(formula = formula, data = data))
   leg_labs <- gsub("^.*=", "", names(fit$strata))
-
+  
   # --- PH test + RMST (see methodological note at top of file) ---------------
-  ph      <- .ph_rmst(formula, data, tau = tau_rmst)
-  ph_note <- .fmt_ph(ph$ph_p)
-  rmst_note <- .fmt_rmst(ph$rmst_df, tau = tau_rmst)
-
-  # Compose caption: RMST | PH note | data source
-  # RMST comes first because it is the primary effect-size measure
-  caption_parts <- c(rmst_note, ph_note, CAPTION_BASE)
-  full_caption  <- paste(caption_parts[nzchar(caption_parts)], collapse = "\n")
-
+  ph <- .ph_rmst(formula, data, tau = tau_rmst)
+  
+  # Caption: source only — RMST displayed inside the plot (see annotation below)
+  full_caption <- CAPTION_BASE
+  
   # Optional export
   if (!is.null(export_stem)) {
     export_surv_stats(formula, data, export_stem, tau = tau_rmst)
   }
-
+  
   # --- Main ggsurvplot --------------------------------------------------------
   gg <- ggsurvplot(
     fit, data = data,
@@ -392,7 +464,7 @@ km_plot <- function(formula, data, title, subtitle = NULL,
     censor.shape      = "|",
     censor.size       = 2
   )
-
+  
   # --- Post-process plot object -----------------------------------------------
   gg$plot <- gg$plot +
     labs(subtitle = subtitle, caption = full_caption) +
@@ -402,21 +474,51 @@ km_plot <- function(formula, data, title, subtitle = NULL,
       oob    = scales::squish
     ) +
     theme(
-      legend.position    = "right",
-      plot.caption       = element_text(size = 7.5, color = "grey45",
-                                        hjust = 0, lineheight = 1.3)
+      legend.position = "right",
+      plot.caption    = element_text(size = 7.5, color = "grey45",
+                                     hjust = 0, lineheight = 1.3)
     )
-
+  
+  # --- RMST annotation — top-right corner of the KM panel --------------------
+  # Displays restricted mean survival time at tau years directly in the figure,
+  # next to the log-rank p-value. This allows readers to assess both statistical
+  # significance (log-rank) and clinical magnitude (RMST) without leaving the
+  # figure. Positioned at 98% of x-axis and y = 0.97 to avoid overlapping curves
+  # in most configurations.
+  if (!is.null(ph$rmst_df) && nrow(ph$rmst_df) > 0) {
+    rmst_lines <- sprintf("  %s: %.2f yr",
+                          ph$rmst_df$group, ph$rmst_df$rmst)
+    rmst_text  <- paste(
+      c(sprintf("RMST at %d yr:", tau_rmst), rmst_lines),
+      collapse = "\n"
+    )
+    
+    gg$plot <- gg$plot +
+      annotate(
+        "label",
+        x     = xlim * 0.98,
+        y     = 0.97,
+        label = rmst_text,
+        hjust = 1, vjust = 1,
+        size  = 3.1,
+        fill  = scales::alpha("white", 0.88),
+        colour        = "grey20",
+        label.size    = 0.25,
+        label.padding = unit(0.40, "lines"),
+        family        = "mono"
+      )
+  }
+  
   if (risk_table)
     gg$table <- gg$table + theme(
       axis.title.y = element_blank(),
       plot.title   = element_text(size = 10, face = "bold", color = "grey30")
     )
-
+  
   # Attach PH p-value as attribute (accessible via attr(obj, "ph_p"))
   attr(gg, "ph_p")   <- ph$ph_p
   attr(gg, "rmst_df") <- ph$rmst_df
-
+  
   gg
 }
 
@@ -436,14 +538,14 @@ km_plot <- function(formula, data, title, subtitle = NULL,
 km_mini <- function(formula, data, title, palette, legend_labs,
                     tau_rmst = RMST_TAU) {
   fit <- do.call(survfit, list(formula = formula, data = data))
-
+  
   # Brief PH note for caption (warning only if violated)
   ph     <- .ph_rmst(formula, data, tau = tau_rmst)
   ph_tag <- if (!is.na(ph$ph_p) && ph$ph_p < 0.05)
     sprintf("[PH\u26a0 p=%s]",
             if (ph$ph_p < 0.001) "<0.001" else sprintf("%.3f", ph$ph_p))
   else ""
-
+  
   ggsurvplot(
     fit, data = data,
     palette          = palette,
@@ -466,3 +568,4 @@ km_mini <- function(formula, data, title, palette, legend_labs,
 }
 
 message("Config loaded. Output directories ready.")
+

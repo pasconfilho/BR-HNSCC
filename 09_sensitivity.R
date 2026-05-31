@@ -7,17 +7,20 @@
 #   00_config.R
 #   rhc in memory (from 02_feature_engineering.R)
 #   output/data/cox_models.rds        (from 04_survival_main.R)
-#   output/tables/network_metrics.csv (from 08_advanced_analyses.R)
+#   output/tables/network_metrics.csv (from 08_referral_network.R)
 #   output/tables/state_metrics.csv   (from 06_maps_and_disparities.R)
 #
 # Outputs:
 #   output/figures/sensitivity/sens_A_landmark_vs_primary.png
 #   output/figures/sensitivity/sens_B_age_stratified.png
 #   output/figures/sensitivity/sens_C_instrength_vs_survival.png
-#   output/figures/sensitivity/sens_D_composite_sensitivity.png
+#   output/figures/sensitivity/sens_E_lei60_km.png
+#   output/figures/sensitivity/sens_E_lei60_forest.png
+#   output/figures/sensitivity/sens_F_composite_sensitivity.png
 #   output/tables/sensitivity_A_landmark.csv
 #   output/tables/sensitivity_B_age_stratified.csv
 #   output/tables/sensitivity_C_scatter_data.csv
+#   output/tables/sensitivity_E_lei60_regional_compliance.csv
 #
 # DESIGN RATIONALE:
 #   A. Landmark (6-month): removes early deaths where non-cancer mortality is
@@ -31,10 +34,17 @@
 #      referential bias argument — states receiving large out-of-state volumes
 #      show lower unadjusted survival, consistent with advanced case-mix
 #      rather than inferior care quality.
+#   E. Lei dos 60 dias (Law 12.732/2012): restricted to treated patients to
+#      eliminate immortal time bias. Evaluates the survival impact of
+#      treatment delay and the system's compliance with the 60-day mandate.
 #
 # CRITICAL — MODEL CONSISTENCY:
-#   All Cox models in this script use the IDENTICAL covariate specification
-#   and eligibility criteria as cox_primary in 04_survival_main.R:
+#   All Cox models in this script use the fixed-effects specification
+#   (cox_fixed in 04_survival_main.R) for HR comparison plots. The primary
+#   Gamma-Frailty model (cox_primary) cannot be used for landmark/strata
+#   comparisons because the frailty BLUP is non-comparable across subsets.
+#   Fixed-effects HRs approximate frailty HRs when theta is not large.
+#   Reference: South (first level of region factor; set in 02_feature_engineering.R).
 #     covariates : sex + age_group + race_group + region + stage_group +
 #                  site + treatment + ttx_cat + strata(cohort)
 #     eligibility: stage_group != "Unknown", !is.na(sex), !is.na(region),
@@ -62,8 +72,15 @@ dir.create("output/figures/sensitivity", showWarnings = FALSE, recursive = TRUE)
 # DO NOT refit the primary model here — refitting with different eligibility
 # criteria or a different covariate set would invalidate the comparison.
 
-cox_store <- readRDS("output/data/cox_models.rds")
-cox_primary_ref <- cox_store$primary     # reference model for HR comparisons
+cox_store       <- readRDS("output/data/cox_models.rds")
+# Use the fixed-effects Cox for all sensitivity HR comparisons.
+# Rationale: the Gamma-Frailty BLUPs (cox_store$primary) are not comparable
+# across analytical subsets (landmark cohort, age strata) because the frailty
+# term integrates over the entire clustering structure of the original dataset.
+# Fixed-effects HRs converge to frailty HRs as theta -> 0 (low heterogeneity).
+# See note in header. Both models are reported in the paper: primary = frailty
+# (Table 2); sensitivity comparisons = fixed-effects (Supplementary S0/SA/SB).
+cox_primary_ref <- cox_store$fixed       # fixed-effects Cox — HR comparison baseline
 rhc_cox_ref     <- cox_store$data_primary
 
 message("  Primary Cox reference N: ",
@@ -104,7 +121,7 @@ COX_FORMULA <- Surv(years_fu, event) ~
   sex + age_group + race_group + region +
   stage_group + site + treatment + ttx_cat + strata(cohort)
 
-# Helper: extract regional HRs (ref = North) from any fitted coxph object
+# Helper: extract regional HRs (ref = South) from any fitted coxph object
 extract_region_hrs <- function(model, label) {
   tidy(model, exponentiate = TRUE, conf.int = TRUE) |>
     filter(str_detect(term, "^region")) |>
@@ -171,13 +188,14 @@ p_landmark <- df_lm |>
   labs(
     title    = "Sensitivity A \u2014 Landmark (6-month) vs Primary Cox",
     subtitle = paste(
-      "Regional HRs (ref: North) before and after excluding deaths within 6 months.",
+      "Regional HRs (ref: South) before and after excluding deaths within 6 months.",
       "Stable HRs indicate competing non-cancer mortality does not drive regional disparities."
     ),
     x       = "Hazard ratio (log scale, 95% CI)",
     y       = "Region of residence",
     caption = paste(
-      "Both models: sex + age + race + stage + site + treatment + TTX + strata(cohort).",
+      "Both models: fixed-effects Cox | sex + age + race + stage + site + treatment + TTX + strata(cohort).",
+      "Primary model (Table 2) uses Gamma-Frailty; fixed-effects used here for comparability across subsets.",
       CAPTION_BASE
     )
   ) +
@@ -243,7 +261,8 @@ p_age <- df_age |>
     x       = "Hazard ratio (log scale, 95% CI)",
     y       = "Region of residence",
     caption = paste(
-      "Both models: sex + age + race + stage + site + treatment + TTX + strata(cohort).",
+      "Both models: fixed-effects Cox | sex + age + race + stage + site + treatment + TTX + strata(cohort).",
+      "Primary (Table 2) uses Gamma-Frailty; fixed-effects used for comparability across age strata.",
       CAPTION_BASE
     )
   ) +
@@ -394,22 +413,204 @@ scatter_df |>
 message("  \u2713 Sensitivity C complete")
 
 # =============================================================================
-#  D. COMPOSITE SUPPLEMENTARY FIGURE
+#  E. LEI DOS 60 DIAS (Law 12.732/2012) — TREATMENT DELAY ANALYSIS
+#     Restricted cohort: immortal time bias excluded
+# =============================================================================
+# DESIGN:
+#   The causal question — does treatment delay worsen survival? — requires
+#   analysing ONLY patients who received treatment. Including untreated patients
+#   in the delay analysis introduces immortal time bias: patients who die very
+#   quickly after diagnosis never reach a treatment date, and would appear in
+#   the group with "no delay recorded" (NA ttx_cat), inflating apparent
+#   protection in the low-delay categories.
+#
+#   This analysis restricts to treated patients with a non-negative, recorded
+#   treatment delay, then estimates:
+#     (1) Law compliance: % treated within 60 days, overall and by region.
+#     (2) KM curves by delay category (primary outcome: overall survival).
+#     (3) Multivariable fixed-effects Cox: independent effect of delay after
+#         adjustment for case-mix.
+#
+# COMPLIANCE METRIC:
+#   Law 12.732/2012 mandates treatment initiation within 60 days of diagnosis.
+#   Compliant = ttx_cat %in% c("<=30 days", "31-60 days").
 # =============================================================================
 
-message("\n  D. Composite supplementary figure")
+message("\n  E. Lei dos 60 Dias — treatment delay (immortal time bias excluded)")
+
+# Restricted cohort: treated patients only with valid delay
+rhc_lei60 <- rhc_base |>
+  filter(
+    treatment != "None",       # treated patients only — eliminates immortal time bias
+    !is.na(ttx_cat),           # delay must be recorded
+    !is.na(days_to_tx),
+    days_to_tx >= 0            # exclude implausible negative delays (data entry errors)
+  ) |>
+  droplevels()
+
+n_lei60 <- nrow(rhc_lei60)
+message("  N (treated, delay recorded): ", format(n_lei60, big.mark = ","))
+message("  Excluded from base (untreated / missing delay): ",
+        format(nrow(rhc_base) - n_lei60, big.mark = ","),
+        sprintf(" (%.1f%%)", (nrow(rhc_base) - n_lei60) / nrow(rhc_base) * 100))
+
+# ── E1. Compliance statistics ──────────────────────────────────────────────
+
+lei60_overall <- rhc_lei60 |>
+  summarise(
+    n             = n(),
+    n_compliant   = sum(ttx_cat %in% c("<=30 days", "31-60 days")),
+    pct_compliant = round(n_compliant / n * 100, 1),
+    median_delay  = round(median(days_to_tx, na.rm = TRUE), 0),
+    p25_delay     = round(quantile(days_to_tx, 0.25, na.rm = TRUE), 0),
+    p75_delay     = round(quantile(days_to_tx, 0.75, na.rm = TRUE), 0)
+  )
+
+message("\n  Overall Lei dos 60 Dias compliance:")
+print(lei60_overall)
+
+lei60_by_region <- rhc_lei60 |>
+  filter(!is.na(region)) |>
+  group_by(region) |>
+  summarise(
+    n             = n(),
+    n_compliant   = sum(ttx_cat %in% c("<=30 days", "31-60 days")),
+    pct_compliant = round(n_compliant / n * 100, 1),
+    median_delay  = round(median(days_to_tx, na.rm = TRUE), 0),
+    p25_delay     = round(quantile(days_to_tx, 0.25, na.rm = TRUE), 0),
+    p75_delay     = round(quantile(days_to_tx, 0.75, na.rm = TRUE), 0),
+    .groups       = "drop"
+  ) |>
+  arrange(pct_compliant)
+
+message("\n  Lei dos 60 Dias compliance by region:")
+print(lei60_by_region)
+
+write_csv(
+  bind_rows(
+    lei60_by_region |> mutate(scope = "by_region"),
+    lei60_overall   |> mutate(region = "OVERALL", scope = "overall")
+  ),
+  "output/tables/sensitivity_E_lei60_regional_compliance.csv"
+)
+
+# ── E2. Kaplan-Meier by ttx_cat ────────────────────────────────────────────
+
+PAL_TTX <- c(
+  "<=30 days"  = "#27AE60",
+  "31-60 days" = "#2980B9",
+  "61-90 days" = "#F39C12",
+  ">90 days"   = "#C0392B"
+)
+
+km_lei60 <- km_plot(
+  Surv(years_fu, event) ~ ttx_cat,
+  data        = rhc_lei60,
+  title       = "Sensitivity E \u2014 Survival by Treatment Delay (Lei 12.732/2012)",
+  subtitle    = paste(
+    "Restricted to treated patients (n =",
+    format(n_lei60, big.mark = ","),
+    ") | Immortal time bias excluded.",
+    sprintf("Law-compliant (\u226460 days): %.1f%% of treated patients.",
+            lei60_overall$pct_compliant),
+    "\nHNSCC/SUS 2010\u20132023"
+  ),
+  palette     = unname(PAL_TTX[levels(rhc_lei60$ttx_cat)]),
+  export_stem = "sensitivity_E_lei60"
+)
+save_km(km_lei60, "sens_E_lei60_km", subdir = "sensitivity")
+p_lei60_km  <- km_lei60$plot
+ph_lei60    <- attr(km_lei60, "ph_p")
+rmst_lei60  <- attr(km_lei60, "rmst_df")
+
+message("  KM (Lei 60) PH test p = ", round(ph_lei60, 4))
+
+# ── E3. Multivariable Cox — independent effect of delay ────────────────────
+
+# NOTE: treatment != "None" already guaranteed by rhc_lei60, but we also
+# exclude treatment = "Unknown" (already excluded via rhc_base → treatment != "Unknown").
+# ttx_cat is the primary exposure; other covariates adjust for case-mix.
+cox_lei60 <- coxph(
+  Surv(years_fu, event) ~
+    ttx_cat + sex + age_group + race_group + region +
+    stage_group + site + treatment + strata(cohort),
+  data = rhc_lei60,
+  ties = "efron"
+)
+
+# Extract ttx_cat HRs for forest plot
+df_lei60_hrs <- tidy(cox_lei60, exponentiate = TRUE, conf.int = TRUE) |>
+  filter(str_detect(term, "^ttx_cat")) |>
+  mutate(
+    delay_cat = str_remove(term, "^ttx_cat"),
+    delay_cat = factor(delay_cat, levels = c("31-60 days","61-90 days",">90 days"))
+  )
+
+message("\n  Cox HRs — treatment delay (ref: <=30 days):")
+print(df_lei60_hrs |> select(delay_cat, estimate, conf.low, conf.high, p.value) |>
+      mutate(across(where(is.numeric), \(x) round(x, 3))))
+
+p_lei60_forest <- df_lei60_hrs |>
+  ggplot(aes(x = estimate, y = fct_rev(delay_cat),
+             colour = p.value < 0.05)) +
+  geom_vline(xintercept = 1, linetype = "dashed",
+             colour = "grey50", linewidth = 0.7) +
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high),
+                  linewidth = 0.85, size = 0.55, fatten = 3.5) +
+  geom_text(
+    aes(label = sprintf("HR %.2f (%.2f\u2013%.2f)",
+                        estimate, conf.low, conf.high),
+        x = max(df_lei60_hrs$conf.high, na.rm = TRUE) * 1.05),
+    hjust = 0, size = 3.2, colour = "grey20", show.legend = FALSE
+  ) +
+  scale_x_log10(
+    breaks = c(0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0),
+    labels = number_format(accuracy = 0.01),
+    expand = expansion(mult = c(0.02, 0.30))
+  ) +
+  scale_colour_manual(
+    values = c("FALSE" = "grey55", "TRUE" = "#C0392B"),
+    guide  = "none"
+  ) +
+  labs(
+    title    = "Treatment Delay HRs — Restricted Cohort (Lei 12.732/2012)",
+    subtitle = paste(
+      "Reference: \u226430 days | Adjusted for sex, age, race, region,",
+      "stage, site, treatment modality | Treated patients only"
+    ),
+    x        = "Hazard ratio (log scale, 95% CI)",
+    y        = "Time to treatment category",
+    caption  = paste(
+      "Fixed-effects Cox | Efron ties | strata(cohort) |",
+      sprintf("n = %s treated patients with recorded delay. ",
+              format(n_lei60, big.mark = ",")),
+      CAPTION_BASE
+    )
+  ) +
+  theme_pub
+
+save_plot(p_lei60_forest, "sens_E_lei60_forest", "sensitivity", w = 13, h = 6)
+
+message("  \u2713 Sensitivity E complete")
+
+# =============================================================================
+#  F. COMPOSITE SUPPLEMENTARY FIGURE (updated with E)
+# =============================================================================
+
+message("\n  F. Composite supplementary figure")
 
 old <- theme_get()
 theme_set(theme_bw(base_size = 11))
 
-fig_sens <- (p_landmark + p_age) / p_scatter +
-  plot_layout(heights = c(1, 1.5)) +
+fig_sens <- (p_landmark + p_age) / (p_scatter + p_lei60_forest) +
+  plot_layout(heights = c(1, 1)) +
   plot_annotation(
-    title    = "Supplementary Figure S \u2014 Competing Risk Sensitivity & Referential Bias",
+    title    = "Supplementary Figure S \u2014 Sensitivity & Robustness Analyses",
     subtitle = paste(
       "A: Landmark (6-month) — regional HRs persist after excluding early deaths |",
       "B: Age-stratified — effects consistent across <65 / \u226565 strata |",
-      "C: Referral hub volume predicts lower survival (case-mix, not care quality)"
+      "C: Referral hub volume predicts lower survival (case-mix, not care quality) |",
+      "D: Treatment delay HRs (Law 12.732/2012; restricted to treated patients)"
     ),
     caption    = CAPTION_BASE,
     tag_levels = "A",
@@ -420,7 +621,7 @@ fig_sens <- (p_landmark + p_age) / p_scatter +
     )
   )
 
-save_plot(fig_sens, "sens_D_composite_sensitivity", "sensitivity", w = 18, h = 17)
+save_plot(fig_sens, "sens_F_composite_sensitivity", "sensitivity", w = 18, h = 17)
 
 theme_set(old)
 

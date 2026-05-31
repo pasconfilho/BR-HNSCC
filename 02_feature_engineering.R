@@ -306,6 +306,16 @@ rhc <- rhc_hnscc |>
     uf_residence = str_trim(estadres),
     uf_hospital  = str_trim(ufuh),
 
+    # ── GEOGRAPHIC REGION — factor ordered with South as FIRST level ─────────────
+    # South is the Cox reference category throughout the study. Rationale:
+    #   (1) Highest infrastructure parity among Brazilian macro-regions.
+    #   (2) Minimal referential bias: South does not function as a major
+    #       national oncological hub (low betweenness centrality in the
+    #       referral network).
+    #   (3) Avoids the Southeast paradox — Northeast or North as reference
+    #       would conflate late-diagnosis effects with care-quality effects.
+    # Reference: internal network analysis (08_referral_network.R);
+    #            betweenness(South) ≈ 1.2 vs betweenness(São Paulo) ≈ 29.
     region = case_when(
       uf_residence %in% c("AC","AM","RO","RR","PA","AP","TO") ~ "North",
       uf_residence %in% c("MA","PI","CE","RN","PB","PE",
@@ -314,8 +324,8 @@ rhc <- rhc_hnscc |>
       uf_residence %in% c("PR","SC","RS")                     ~ "South",
       uf_residence %in% c("MT","MS","GO","DF")                ~ "Central-West",
       TRUE                                                     ~ NA_character_
-    ) |> factor(levels = c("North","Northeast","Southeast",
-                            "South","Central-West")),
+    ) |> factor(levels = c("South","North","Northeast",
+                            "Central-West","Southeast")),
 
     region_hospital = case_when(
       uf_hospital %in% c("AC","AM","RO","RR","PA","AP","TO") ~ "North",
@@ -325,8 +335,8 @@ rhc <- rhc_hnscc |>
       uf_hospital %in% c("PR","SC","RS")                     ~ "South",
       uf_hospital %in% c("MT","MS","GO","DF")                ~ "Central-West",
       TRUE                                                    ~ NA_character_
-    ) |> factor(levels = c("North","Northeast","Southeast",
-                            "South","Central-West")),
+    ) |> factor(levels = c("South","North","Northeast",
+                            "Central-West","Southeast")),
 
     # Flag: patient received treatment in a different region from their
     # home state — key indicator of inter-regional referral.
@@ -366,8 +376,122 @@ rhc <- rhc_hnscc |>
   )
 
 # =============================================================================
-#  INTERNAL VALIDATION
+#  ESMO-CONCORDANT TREATMENT ADEQUACY
 # =============================================================================
+# tx_adequate: whether the recorded treatment modality is concordant with
+# ESMO Clinical Practice Guidelines for each anatomical site and stage group.
+#
+# ESMO references used:
+#   - HNSCC (Oral Cavity, Oropharynx, Hypopharynx):
+#     Grégoire et al., Ann Oncol 2021 (ESMO CPG).
+#   - Larynx (organ-preservation):
+#     Lefebvre et al., Ann Oncol 2020.
+#   - Nasopharynx:
+#     Chan et al., Ann Oncol 2021.
+#
+# REGISTRY LIMITATIONS ACKNOWLEDGED:
+#   (1) Treatment modality is available; dose, margins, intent (curative vs.
+#       palliative) and performance status are NOT recorded in IntegradorRHC.
+#   (2) CT alone is classified as inadequate because no ESMO guideline
+#       recommends systemic chemotherapy monotherapy as curative first-line
+#       treatment for any HNSCC site. This may misclassify a small proportion
+#       of patients receiving CT alone for palliative intent.
+#   (3) For larynx, both RT and surgery are ESMO-concordant at any stage
+#       (organ-preservation paradigm); the registry does not allow
+#       distinguishing curative-intent RT from palliative.
+#   (4) tx_adequate is NA for unknown/other sites and for unknown stage,
+#       where guideline concordance cannot be assessed.
+#
+# Variable is used in 07_regional_deep_dive.R (regional adequacy rates)
+# and reported as a process metric in Table 1 and Figure maps.
+
+rhc <- rhc |>
+  mutate(
+    tx_adequate = case_when(
+
+      # Cannot assess: missing or non-standard site / unknown stage
+      is.na(stage_group) | stage_group == "Unknown"                      ~ NA,
+      is.na(site) | site %in% c("Other", "Pharynx NOS",
+                                  "Nasal Cavity/Sinuses",
+                                  "Salivary Glands")                     ~ NA,
+
+      # No treatment or unknown treatment: never guideline-concordant
+      no_treatment | tx_unknown                                           ~ FALSE,
+
+      # CT alone (no surgery, no RT): not curative in any HNSCC site per ESMO
+      !had_surgery & !had_rt & had_ct                                     ~ FALSE,
+
+      # ── NASOPHARYNX ──────────────────────────────────────────────────────────
+      # RT mandatory for all stages (radiotherapy-sensitive tumour).
+      # Stage I: RT alone acceptable. Stages II-IV: concurrent CT+RT required.
+      site == "Nasopharynx" & stage_group == "Early (0-II)"  & had_rt   ~ TRUE,
+      site == "Nasopharynx" & stage_group == "Advanced (III-IV)" &
+        had_rt & had_ct                                                   ~ TRUE,
+      site == "Nasopharynx"                                               ~ FALSE,
+
+      # ── LARYNX ───────────────────────────────────────────────────────────────
+      # Organ-preservation paradigm: RT or surgery acceptable at all stages.
+      # Preferred for resectable III-IV: concurrent CT+RT (RTOG 91-11);
+      # total laryngectomy if organ-preservation fails. Registry cannot
+      # distinguish these; RT | Surgery = concordant for all stages.
+      site == "Larynx" & (had_rt | had_surgery)                          ~ TRUE,
+      site == "Larynx"                                                    ~ FALSE,
+
+      # ── OROPHARYNX ───────────────────────────────────────────────────────────
+      # Early (I-II): surgery or RT (de-intensification trials notwithstanding).
+      # Advanced (III-IV): concurrent CT+RT or surgery ± adjuvant.
+      # HPV status not available; concordance based on modality alone.
+      site == "Oropharynx" & (had_rt | had_surgery)                      ~ TRUE,
+      site == "Oropharynx"                                                ~ FALSE,
+
+      # ── ORAL CAVITY ──────────────────────────────────────────────────────────
+      # Surgery gold standard; RT alone acceptable for unresectable/refused.
+      # Adjuvant RT/CT-RT for high-risk features (not visible in registry).
+      site == "Oral Cavity" & (had_surgery | had_rt)                     ~ TRUE,
+      site == "Oral Cavity"                                               ~ FALSE,
+
+      # ── HYPOPHARYNX ──────────────────────────────────────────────────────────
+      # Surgery or RT-based treatment; concurrent CT+RT preferred for advanced.
+      site == "Hypopharynx" & (had_surgery | had_rt)                     ~ TRUE,
+      site == "Hypopharynx"                                               ~ FALSE,
+
+      # Catch-all for any remaining named site with active RT or surgery
+      (had_surgery | had_rt)                                              ~ TRUE,
+      TRUE                                                                ~ FALSE
+    )
+  )
+
+message("\n  tx_adequate distribution:")
+print(table(rhc$tx_adequate, useNA = "ifany"))
+message("  Overall adequacy rate: ",
+        sprintf("%.1f%%", mean(rhc$tx_adequate, na.rm = TRUE) * 100))
+
+message("\n  tx_adequate by region:")
+rhc |>
+  filter(!is.na(region), !is.na(tx_adequate)) |>
+  group_by(region) |>
+  summarise(
+    n          = n(),
+    n_adequate = sum(tx_adequate),
+    pct_adequate = round(mean(tx_adequate) * 100, 1),
+    .groups    = "drop"
+  ) |>
+  arrange(pct_adequate) |>
+  print()
+
+write_csv(
+  rhc |>
+    filter(!is.na(region), !is.na(tx_adequate)) |>
+    group_by(region, stage_group, site) |>
+    summarise(
+      n            = n(),
+      pct_adequate = round(mean(tx_adequate) * 100, 1),
+      .groups      = "drop"
+    ),
+  "output/tables/tx_adequacy_by_region_stage_site.csv"
+)
+
+
 
 message("\n  --- Analytic Cohort Summary ---")
 message("  Total records : ", format(nrow(rhc), big.mark = ","))
@@ -416,7 +540,7 @@ print(table(rhc$region, useNA = "ifany"))
 
 message("\n  --- Missingness Report ---")
 vars_check <- c("sex","age_num","race_group","region","stage","treatment",
-                "tobacco","alcohol","ttx_cat","cohort","site")
+                "tobacco","alcohol","ttx_cat","cohort","site","tx_adequate")
 miss_df <- data.frame(
   variable    = vars_check,
   n_missing   = sapply(vars_check, function(v) sum(is.na(rhc[[v]]))),

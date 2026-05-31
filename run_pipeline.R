@@ -81,15 +81,18 @@ run_step(6, "R/06_maps_and_disparities.R",
 run_step(7, "R/07_regional_deep_dive.R",
          "Regional Deep-Dive (state-level decomposition)")
 
-# Step 08: Advanced analyses (PSM, XGBoost+SHAP, K-means, referral network)
-run_step(8, "R/08_advanced_analyses.R",
-         "Advanced Analyses (PSM, XGBoost/SHAP, K-means, referral network)")
+# Step 08: Referral network SNA + regional decomposition (Sequential Cox, Moran's I)
+#          ML analyses (XGBoost, SHAP, K-means) and PSM removed from main paper scope.
+#          Produces: network_metrics.csv (required by step 09)
+run_step(8, "R/08_referral_network.R",
+         "Referral Network Analysis (SNA, Sequential Cox decomposition, Moran's I)")
 
 # Step 09: Sensitivity and robustness analyses
 #          Requires: cox_models.rds (step 04), network_metrics.csv (step 08),
 #                    state_metrics.csv (step 06)
+#          Includes: landmark, age-stratified, referral scatter, Lei dos 60 dias
 run_step(9, "R/09_sensitivity.R",
-         "Sensitivity Analyses (landmark, age-stratified, referral scatter)")
+         "Sensitivity Analyses (landmark, age-stratified, referral scatter, Lei 60 dias)")
 
 # =============================================================================
 #  COMPLETION REPORT
@@ -105,20 +108,26 @@ cat("  Finished:", format(end_time, "%Y-%m-%d %H:%M:%S"), "\n\n")
 
 cat("  OUTPUT SUMMARY:\n")
 cat("  output/data/\n")
-cat("    rhc_hnscc_analytic.rds   -- analytic dataset\n")
-cat("    cox_models.rds           -- fitted Cox models\n")
+cat("    rhc_hnscc_analytic.rds   -- analytic dataset (includes tx_adequate)\n")
+cat("    cox_models.rds           -- primary (Gamma-Frailty), fixed-effects, sensitivity Cox\n")
 cat("  output/tables/\n")
-cat("    table2_cox_primary.html  -- Cox HR table\n")
-cat("    ph_test_results.csv      -- Schoenfeld PH tests (all KMs)\n")
+cat("    table2_cox_primary.html  -- Table 2: Gamma-Frailty Cox HR table\n")
+cat("    s0_cox_fixed_effects.html -- Supp. S0: Fixed-effects Cox (PH diagnostics)\n")
+cat("    s1_cox_sensitivity.html  -- Supp. S1: Cox with tobacco + alcohol\n")
+cat("    frailty_by_uf_hospital.csv -- Per-UF frailty estimates (theta)\n")
+cat("    ph_test_results.csv      -- Schoenfeld PH tests (all KMs, via cox_fixed)\n")
 cat("    *_rmst.csv               -- RMST at 3 years (per KM)\n")
 cat("    *_surv_stats.csv         -- 1/3/5-yr survival rates (per KM)\n")
-cat("    missingness_audit.csv    -- variable-level missingness\n")
+cat("    missingness_audit.csv    -- variable-level missingness (incl. tx_adequate)\n")
+cat("    tx_adequacy_by_region_stage_site.csv -- ESMO concordance by region\n")
 cat("    state_metrics.csv        -- state-level indicators\n")
-cat("    network_metrics.csv      -- referral network centralities\n")
+cat("    network_metrics.csv      -- referral network centralities (betweenness, in-strength)\n")
+cat("    sensitivity_E_lei60_regional_compliance.csv -- Lei 12.732 compliance by region\n")
 cat("  output/figures/\n")
 cat("    0*_*.png                 -- main figures\n")
 cat("    s*_*.png                 -- supplementary figures\n")
-cat("    sensitivity/sens_*.png   -- sensitivity figures\n")
+cat("    sensitivity/sens_*.png   -- sensitivity figures (A,B,C,E,F)\n")
+cat("    advanced/adv_*.png       -- network/decomposition figures (A,B,E,G,H)\n")
 cat(rep("=", 65), "\n", sep = "")
 
 # Export session information for reproducibility
