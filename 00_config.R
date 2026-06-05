@@ -567,5 +567,78 @@ km_mini <- function(formula, data, title, palette, legend_labs,
     )
 }
 
-message("Config loaded. Output directories ready.")
 
+# =============================================================================
+#  GEOBR HELPER — ROBUST STATE SHAPEFILE LOADER
+#  Wraps geobr::read_state() with automatic cache-corruption recovery.
+#
+#  Problem: geobr caches shapefiles locally. If a previous run was interrupted
+#  mid-download, the cached .gpkg is truncated/corrupt. geobr detects this
+#  ("File cached locally seems to be corrupted") but does NOT self-heal —
+#  it returns NULL, causing the next mutate() call to crash.
+#
+#  Solution:
+#    Attempt 1 — normal cached read (fast if cache is healthy).
+#    On failure: clear ONLY the geobr cache directory and retry once.
+#    Attempt 2 — force fresh download (cache = FALSE).
+#    Both attempts suppress verbose download-progress messages.
+#
+#  Usage (replaces bare read_state() calls in 06 and 08):
+#    states_br <- .read_states_br()
+# =============================================================================
+
+.read_states_br <- function(year = 2020) {
+  
+  .try_read <- function(use_cache) {
+    suppressMessages(
+      tryCatch(
+        geobr::read_state(year = year, simplified = TRUE,
+                          showProgress = FALSE),
+        error   = function(e) { message("  geobr error: ", conditionMessage(e)); NULL },
+        warning = function(w) { message("  geobr warning: ", conditionMessage(w)); NULL }
+      )
+    )
+  }
+  
+  # Attempt 1: use existing cache
+  result <- .try_read(use_cache = TRUE)
+  if (!is.null(result) && nrow(result) > 0) return(result)
+  
+  # Cache miss or corruption — wipe known cache locations and retry
+  message("  geobr: attempt 1 failed. Clearing cache and retrying...")
+  cache_candidates <- c(
+    tryCatch(tools::R_user_dir("geobr", "cache"), error = function(e) NULL),
+    file.path(tempdir(), "geobr")
+  )
+  for (d in cache_candidates) {
+    if (!is.null(d) && dir.exists(d)) {
+      message("  Removing geobr cache: ", d)
+      unlink(d, recursive = TRUE)
+    }
+  }
+  
+  # Attempt 2: fresh download (no cache)
+  result2 <- tryCatch(
+    suppressMessages(
+      geobr::read_state(year = year, simplified = TRUE,
+                        showProgress = FALSE)
+    ),
+    error = function(e) {
+      stop(
+        "geobr::read_state(year = ", year, ") failed after cache clear.\n",
+        "Error: ", conditionMessage(e), "\n",
+        "Check your internet connection. Manual fix:\n",
+        "  unlink(tools::R_user_dir('geobr', 'cache'), recursive = TRUE)\n",
+        "  geobr::read_state(year = ", year, ", simplified = TRUE)"
+      )
+    }
+  )
+  
+  if (is.null(result2) || nrow(result2) == 0)
+    stop("geobr::read_state() returned NULL/empty after cache clear (year = ", year, ").")
+  
+  message("  geobr: download succeeded after cache clear.")
+  result2
+}
+
+message("Config loaded. Output directories ready.")

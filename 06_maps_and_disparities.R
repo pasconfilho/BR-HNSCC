@@ -81,7 +81,7 @@ p_15 <- rhc |>
   geom_text(aes(label = paste0(round(pct*100), "%")),
             fontface = "bold", size = 4.5, color = "white") +
   scale_fill_viridis_c(name = "Proportion", labels = percent_format(),
-                        option = "mako", direction = -1) +
+                       option = "mako", direction = -1) +
   scale_x_discrete(labels = function(x) str_wrap(x, 10)) +
   labs(
     title    = "Treatment Modality by Anatomical Site — Heatmap",
@@ -179,11 +179,10 @@ message("  Treatment disparity figures complete.")
 
 message("\n=== 07. CHOROPLETH MAPS ===")
 
-library(geobr)
-library(dplyr)
-
-# Force download, ignore/overwrite corrupted cache
-states_br <- read_state(year = 2019, simplified = TRUE, cache = FALSE) |>
+# geobr and dplyr loaded by 00_config.R; .read_states_br() handles cache recovery.
+# .read_states_br() defined in 00_config.R: handles corrupted-cache retry.
+# year = 2020 (latest IBGE census boundaries; abbreviations unchanged since 2019).
+states_br <- .read_states_br(year = 2020) |>
   mutate(abbrev_state = str_trim(as.character(abbrev_state)))
 
 # Pre-compute state-level metrics (minimum N filter for reliability)
@@ -196,7 +195,7 @@ metrics_state <- rhc |>
     pct_advanced = mean(stage_group == "Advanced (III-IV)", na.rm = TRUE),
     pct_rt       = mean(had_rt, na.rm = TRUE),
     median_ttx   = median(days_to_tx[days_to_tx >= 0 & days_to_tx <= 365],
-                           na.rm = TRUE),
+                          na.rm = TRUE),
     # ESMO-concordant treatment rate (defined in 02_feature_engineering.R)
     # NA excluded from denominator: cases where adequacy cannot be assessed
     # (unknown stage, non-standard sites) do not inflate the "inadequate" count.
@@ -248,7 +247,7 @@ p_19 <- states_br |>
   geom_sf_text(aes(label = abbrev_state), size = 2.2, color = "white",
                fontface = "bold", check_overlap = TRUE) +
   scale_fill_viridis_c(name = "N cases", labels = comma_format(),
-                        option = "plasma", na.value = "grey90", direction = -1) +
+                       option = "plasma", na.value = "grey90", direction = -1) +
   labs(title = "HNSCC Case Distribution by State",
        subtitle = "IntegradorRHC/SUS 2010-2023 \u2022 By patient state of residence",
        caption = CAPTION_BASE) +
@@ -256,7 +255,7 @@ p_19 <- states_br |>
 
 save_plot(p_19, "19_map_cases_by_state", w = 12, h = 9)
 
-# ── 20. 3-year survival by state ---------------------------------------------
+#  ── 20. 3-year survival by state ---------------------------------------------
 p_20 <- make_map(
   "surv_3yr",
   "3-Year Overall Survival by State \u2014 HNSCC/SUS",
@@ -280,8 +279,8 @@ p_21 <- make_map(
   "HNSCC/SUS 2010-2023 \u2022 Radiotherapy access indicator",
   "% with RT",
   scale_fill_viridis_c(name = "% with RT",
-                        labels = percent_format(accuracy = 1),
-                        option = "cividis", na.value = "grey90"),
+                       labels = percent_format(accuracy = 1),
+                       option = "cividis", na.value = "grey90"),
   "21_map_rt_access"
 )
 
@@ -363,4 +362,3 @@ theme_set(old)
 write_csv(metrics_state, "output/tables/state_metrics.csv")
 message("  \u2713 State metrics saved: output/tables/state_metrics.csv")
 message("  Choropleth maps complete.")
-

@@ -43,7 +43,8 @@
 #   (cox_fixed in 04_survival_main.R) for HR comparison plots. The primary
 #   Gamma-Frailty model (cox_primary) cannot be used for landmark/strata
 #   comparisons because the frailty BLUP is non-comparable across subsets.
-#   Fixed-effects HRs approximate frailty HRs when theta is not large.
+#   Fixed-effects HRs are the regional estimands; the frailty model is used
+#   only to quantify hospital-state heterogeneity.
 #   Reference: South (first level of region factor; set in 02_feature_engineering.R).
 #     covariates : sex + age_group + race_group + region + stage_group +
 #                  site + treatment + ttx_cat + strata(cohort)
@@ -79,7 +80,7 @@ cox_store       <- readRDS("output/data/cox_models.rds")
 # term integrates over the entire clustering structure of the original dataset.
 # Fixed-effects HRs converge to frailty HRs as theta -> 0 (low heterogeneity).
 # See note in header. Both models are reported in the paper: primary = frailty
-# (Table 2); sensitivity comparisons = fixed-effects (Supplementary S0/SA/SB).
+# (Table 2); sensitivity comparisons also use fixed-effects Cox.
 cox_primary_ref <- cox_store$fixed       # fixed-effects Cox — HR comparison baseline
 rhc_cox_ref     <- cox_store$data_primary
 
@@ -100,7 +101,8 @@ rhc_base <- rhc |>
     treatment != "Unknown",
     !is.na(age_group),      # required — was missing in earlier version
     !is.na(site),           # required — was missing in earlier version
-    !is.na(race_group)      # required — was missing in earlier version
+    !is.na(race_group),     # required — was missing in earlier version
+    !is.na(ttx_cat)         # required because ttx_cat is in the Cox formula
   ) |>
   droplevels()
 
@@ -159,7 +161,7 @@ cox_lm <- coxph(
 
 LBL_PRIMARY  <- "Primary model (full follow-up)"
 LBL_LANDMARK <- sprintf("Landmark (>6 months; n=%s)",
-                         format(nrow(rhc_lm), big.mark = ","))
+                        format(nrow(rhc_lm), big.mark = ","))
 
 df_lm <- bind_rows(
   extract_region_hrs(cox_primary_ref, LBL_PRIMARY),
@@ -195,7 +197,7 @@ p_landmark <- df_lm |>
     y       = "Region of residence",
     caption = paste(
       "Both models: fixed-effects Cox | sex + age + race + stage + site + treatment + TTX + strata(cohort).",
-      "Primary model (Table 2) uses Gamma-Frailty; fixed-effects used here for comparability across subsets.",
+      "Table 2 uses the same fixed-effects Cox specification for regional HRs.",
       CAPTION_BASE
     )
   ) +
@@ -262,7 +264,7 @@ p_age <- df_age |>
     y       = "Region of residence",
     caption = paste(
       "Both models: fixed-effects Cox | sex + age + race + stage + site + treatment + TTX + strata(cohort).",
-      "Primary (Table 2) uses Gamma-Frailty; fixed-effects used for comparability across age strata.",
+      "Table 2 uses the same fixed-effects Cox specification for regional HRs.",
       CAPTION_BASE
     )
   ) +
@@ -297,7 +299,9 @@ scatter_df <- state_m |>
     !abbrev_state %in% c("99", NA)
   ) |>
   left_join(
-    net |> select(name, betweenness, in_strength, out_strength),
+    # Include `region` from network_metrics — needed for colour aesthetics.
+    # state_metrics.csv does not carry a region column.
+    net |> select(name, betweenness, in_strength, out_strength, region),
     by = c("abbrev_state" = "name")
   ) |>
   mutate(
@@ -305,7 +309,22 @@ scatter_df <- state_m |>
     out_strength = replace_na(out_strength, 0L),
     betweenness  = replace_na(betweenness,  0),
     in_str_log   = log1p(in_strength),
-    is_hub       = abbrev_state == "SP"
+    is_hub       = abbrev_state == "SP",
+    # States with no inter-state referral edges are absent from
+    # network_metrics.csv and therefore get NA from the left_join above.
+    # Fill those NAs using the canonical UF → region lookup.
+    region = coalesce(
+      region,
+      case_when(
+        abbrev_state %in% c("AC","AM","RO","RR","PA","AP","TO") ~ "North",
+        abbrev_state %in% c("MA","PI","CE","RN","PB","PE",
+                            "AL","SE","BA")                    ~ "Northeast",
+        abbrev_state %in% c("MG","ES","RJ","SP")                ~ "Southeast",
+        abbrev_state %in% c("PR","SC","RS")                     ~ "South",
+        abbrev_state %in% c("MT","MS","GO","DF")                ~ "Central-West",
+        TRUE ~ NA_character_
+      )
+    )
   )
 
 message("  States in scatter: ", nrow(scatter_df))
@@ -325,7 +344,7 @@ sp_y <- scatter_df |> filter(is_hub) |> pull(surv_3yr)
 
 p_scatter <- scatter_df |>
   ggplot(aes(x = in_str_log, y = surv_3yr)) +
-
+  
   geom_smooth(
     method = "lm", formula = y ~ x, se = TRUE, level = 0.95,
     linewidth = 0.9, linetype = "dashed",
@@ -496,12 +515,7 @@ write_csv(
 
 # ── E2. Kaplan-Meier by ttx_cat ────────────────────────────────────────────
 
-PAL_TTX <- c(
-  "<=30 days"  = "#27AE60",
-  "31-60 days" = "#2980B9",
-  "61-90 days" = "#F39C12",
-  ">90 days"   = "#C0392B"
-)
+# PAL_TTX is defined in 00_config.R — no redefinition needed here.
 
 km_lei60 <- km_plot(
   Surv(years_fu, event) ~ ttx_cat,
@@ -548,7 +562,7 @@ df_lei60_hrs <- tidy(cox_lei60, exponentiate = TRUE, conf.int = TRUE) |>
 
 message("\n  Cox HRs — treatment delay (ref: <=30 days):")
 print(df_lei60_hrs |> select(delay_cat, estimate, conf.low, conf.high, p.value) |>
-      mutate(across(where(is.numeric), \(x) round(x, 3))))
+        mutate(across(where(is.numeric), \(x) round(x, 3))))
 
 p_lei60_forest <- df_lei60_hrs |>
   ggplot(aes(x = estimate, y = fct_rev(delay_cat),
@@ -628,3 +642,4 @@ theme_set(old)
 message("\n  === Sensitivity analyses complete ===")
 message("  Figures : output/figures/sensitivity/")
 message("  Tables  : output/tables/sensitivity_*.csv")
+

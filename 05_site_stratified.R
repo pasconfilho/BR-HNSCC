@@ -26,11 +26,8 @@ strat_vars <- list(
        file = "stage",   palette = PAL_STAGE,     filter_levels = names(PAL_STAGE)),
   list(var = "ttx_cat",   label = "Time to Treatment",
        file = "ttx",
-       # Palette aligned with sens_E (09_sensitivity.R): green=fast, red=delayed
-       palette = c("<=30 days"  = "#27AE60",
-                   "31-60 days" = "#2980B9",
-                   "61-90 days" = "#F39C12",
-                   ">90 days"   = "#C0392B"),
+       # PAL_TTX defined in 00_config.R — canonical palette for TTX categories
+       palette = PAL_TTX,
        filter_levels = NULL),
   list(var = "tobacco",   label = "Tobacco History",
        file = "tobacco",

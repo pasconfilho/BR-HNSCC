@@ -248,10 +248,10 @@ message("\n  PH test summary:")
 print(ph_table)
 
 # =============================================================================
-#  MULTIVARIABLE COX PROPORTIONAL HAZARDS MODEL (PRIMARY)
+#  MULTIVARIABLE COX PROPORTIONAL HAZARDS MODELS
 # =============================================================================
 
-message("\n  Fitting primary Cox model...")
+message("\n  Preparing Cox model datasets...")
 
 # Eligibility: same exclusions applied consistently in sensitivity script (09).
 # Variables excluded: tobacco, alcohol (see missingness note above).
@@ -264,6 +264,7 @@ rhc_cox <- rhc |>
     !is.na(age_group),
     !is.na(site),
     !is.na(race_group),
+    !is.na(ttx_cat),       # required because ttx_cat is in the Cox formula
     !is.na(uf_hospital)      # required for Gamma-Frailty clustering term
   ) |>
   droplevels() |>
@@ -276,14 +277,14 @@ message("  Primary Cox N: ", format(nrow(rhc_cox), big.mark = ","))
 message("  UF-hospital clusters: ", n_distinct(rhc_cox$uf_hospital))
 
 # =============================================================================
-#  PRIMARY MODEL: GAMMA-FRAILTY COX BY HOSPITAL STATE (uf_hospital)
+#  HOSPITAL HETEROGENEITY MODEL: GAMMA-FRAILTY COX BY HOSPITAL STATE (uf_hospital)
 # =============================================================================
-# Rationale: A fixed-effects Cox model (no clustering) ignores residual
-# centre-level heterogeneity — the "postal-code lottery" in which patients'
-# survival outcomes partly depend on WHICH institution they attended, beyond
-# the observable covariates (stage, site, treatment). A Gamma-Frailty model
-# accounts for this by treating uf_hospital as a random effect, yielding
-# variance-corrected (conservative) standard errors for fixed-effect terms.
+# Rationale: this supplementary model quantifies residual centre-level
+# heterogeneity — the "postal-code lottery" in which patients' survival
+# outcomes partly depend on WHICH institution they attended, beyond observable
+# covariates (stage, site, treatment). Region is intentionally omitted because
+# hospital UF maps deterministically into region and makes regional contrasts
+# non-estimable in the presence of a UF-level frailty term.
 #
 # Distribution choice: Gamma is the natural conjugate prior for Poisson
 # event times, numerically stable at this N, and directly interpretable
@@ -292,13 +293,12 @@ message("  UF-hospital clusters: ", n_distinct(rhc_cox$uf_hospital))
 # Reference: Klein & Moeschberger (2003) §15; Therneau & Grambsch (2000) §9.
 # Note: cox.zph (Schoenfeld PH test) is not available for frailty models.
 #       The fixed-effects Cox (cox_fixed, below) is used for the PH test.
-# Note: tbl_regression() omits the frailty term; all fixed-effect HRs are
-#       retrieved via broom::tidy() with a custom GT table for Table 2.
+# Note: tbl_regression() omits the frailty term; this table is supplementary.
 # =============================================================================
 
 cox_primary <- coxph(
   Surv(years_fu, event) ~
-    sex + age_group + race_group + region +
+    sex + age_group + race_group +
     stage_group + site + treatment + ttx_cat +
     frailty(uf_hospital, distribution = "gamma") +
     strata(cohort),
@@ -355,7 +355,6 @@ tbl_cox_primary <- tbl_regression(
     sex         ~ "Sex",
     age_group   ~ "Age group",
     race_group  ~ "Race/skin color",
-    region      ~ "Region of residence",
     stage_group ~ "Clinical stage",
     site        ~ "Anatomical site",
     treatment   ~ "Treatment modality",
@@ -366,8 +365,8 @@ tbl_cox_primary <- tbl_regression(
   bold_labels() |>
   modify_caption(
     paste0(
-      "**Table 2.** Independent predictors of mortality — Gamma-Frailty Cox model ",
-      "(ref: South; theta = ", round(frailty_theta, 3), ")"
+      "**Supplementary Table.** Hospital heterogeneity — Gamma-Frailty Cox model ",
+      "(theta = ", round(frailty_theta, 3), ")"
     )
   ) |>
   modify_footnote(
@@ -376,11 +375,11 @@ tbl_cox_primary <- tbl_regression(
       "state (uf_hospital). Frailty variance \u03B8 =",
       round(frailty_theta, 3),
       "quantifies residual between-centre heterogeneity after covariate adjustment.",
-      "Reference categories: South (region), Male (sex), White (race),",
+      "Reference categories: Male (sex), White (race),",
       "Early stage 0\u2013II, Oral Cavity (site), Surgery \u00b1adjuvant (treatment),",
       "\u226430 days (time to treatment). Diagnosis period cohort stratified",
       "(strata[cohort]) to allow time-varying baseline hazard. Tobacco and alcohol",
-      "excluded from the primary model (100% missingness in S\u00e3o Paulo hospitals;",
+      "excluded from this model (100% missingness in S\u00e3o Paulo hospitals;",
       "see Supplementary Table S1). Ties: Efron method."
     )
   )
@@ -388,8 +387,8 @@ tbl_cox_primary <- tbl_regression(
 print(tbl_cox_primary)
 tbl_cox_primary |>
   as_gt() |>
-  gt::gtsave("output/tables/table2_cox_primary.html")
-message("  \u2713 Table 2 saved (frailty model)")
+  gt::gtsave("output/tables/s2_frailty_heterogeneity.html")
+message("  \u2713 Supplementary frailty table saved")
 
 # =============================================================================
 #  SUPPLEMENTARY MODEL S0: FIXED-EFFECTS COX (no frailty)
@@ -430,9 +429,12 @@ tbl_cox_fixed <- tbl_regression(
   )
 ) |> bold_p() |> bold_labels() |>
   modify_caption(
-    paste0("**Supplementary Table S0.** Fixed-effects Cox model (no frailty) ",
-           "— used for sensitivity HR comparisons")
+    paste0("**Table 2.** Independent predictors of mortality — Fixed-effects Cox model ",
+           "(regional HR source; ref: South)")
   )
+tbl_cox_fixed |>
+  as_gt() |>
+  gt::gtsave("output/tables/table2_cox_primary.html")
 tbl_cox_fixed |>
   as_gt() |>
   gt::gtsave("output/tables/s0_cox_fixed_effects.html")
@@ -492,19 +494,19 @@ tbl_cox_fixed |>
     theme(axis.text.y = element_text(size = 9))
 }
 
-# Forest plot — primary frailty model
+# Forest plot — supplementary frailty model
 # broom::tidy() on a frailty coxph returns the frailty row; filter it out.
 p_forest <- .cox_forest(
   cox_primary,
-  title    = "Predictors of Mortality \u2014 HNSCC/SUS (Primary Gamma-Frailty Model)",
+  title    = "Predictors of Mortality \u2014 HNSCC/SUS (Gamma-Frailty Heterogeneity Model)",
   subtitle = paste(
-    "Gamma-Frailty Cox | ref: South, Male, White, Early stage (0\u2013II),",
+    "Gamma-Frailty Cox | ref: Male, White, Early stage (0\u2013II),",
     "Oral Cavity, Surgery (\u00b1adj), \u226430 days | Clustered by uf_hospital"
   )
 )
-ggsave("output/figures/09e_cox_forest_primary.png", p_forest,
+ggsave("output/figures/09e_cox_forest_frailty.png", p_forest,
        width = 16, height = 13, dpi = 300, bg = "white")
-message("  \u2713 Saved: 09e_cox_forest_primary.png")
+message("  \u2713 Saved: 09e_cox_forest_frailty.png")
 
 # =============================================================================
 #  SENSITIVITY COX (including tobacco and alcohol)
@@ -515,7 +517,7 @@ message("\n  Fitting sensitivity Cox model (with tobacco + alcohol)...")
 # Note: this model runs on a different population (excludes SP hospitals with
 # 100% missing tobacco/alcohol). It should be interpreted as a sensitivity
 # analysis in the sub-population with complete exposure data, not as an
-# extension of the primary model.
+# extension of the regional fixed-effects model.
 rhc_cox_sens <- rhc |>
   filter(
     stage_group != "Unknown",
@@ -525,6 +527,7 @@ rhc_cox_sens <- rhc |>
     !is.na(age_group),
     !is.na(site),
     !is.na(race_group),
+    !is.na(ttx_cat),
     !is.na(tobacco),
     !is.na(alcohol)
   ) |>
@@ -532,7 +535,7 @@ rhc_cox_sens <- rhc |>
   mutate(region = relevel(region, ref = "South"))
 
 message("  Sensitivity model N: ", format(nrow(rhc_cox_sens), big.mark = ","),
-        sprintf(" (%.1f%% of primary model)", nrow(rhc_cox_sens) / nrow(rhc_cox) * 100))
+        sprintf(" (%.1f%% of Cox-eligible model)", nrow(rhc_cox_sens) / nrow(rhc_cox) * 100))
 
 cox_sensitivity <- coxph(
   Surv(years_fu, event) ~
@@ -580,8 +583,8 @@ message("  \u2713 Saved: s1_cox_forest_sensitivity.png")
 
 saveRDS(
   list(
-    primary      = cox_primary,    # Gamma-Frailty Cox — Table 2 (main manuscript)
-    fixed        = cox_fixed,      # Fixed-effects Cox — Table S0; used in sens. analyses
+    primary      = cox_primary,    # Gamma-Frailty Cox — hospital heterogeneity
+    fixed        = cox_fixed,      # Fixed-effects Cox — Table 2; used in sens. analyses
     sensitivity  = cox_sensitivity, # Fixed-effects Cox with tobacco + alcohol — Table S1
     data_primary = rhc_cox,
     data_sens    = rhc_cox_sens,
@@ -595,3 +598,4 @@ message("  PH tests : output/tables/ph_test_results.csv (from cox_fixed)")
 message("  Frailty  : output/tables/frailty_by_uf_hospital.csv")
 message("  RMST     : output/tables/*_rmst.csv")
 message("  Cox models: output/data/cox_models.rds")
+

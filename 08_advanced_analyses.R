@@ -142,7 +142,7 @@ save_plot(p_blocks, "adv_A_sequential_cox", "advanced", w = 13, h = 8)
 
 # =============================================================================
 #  B. FRAILTY DISPLAY — HOSPITAL-LEVEL RANDOM EFFECTS
-#    The primary Gamma-Frailty Cox model is fitted in 04_survival_main.R
+#    The supplementary Gamma-Frailty Cox model is fitted in 04_survival_main.R
 #    and exported to cox_models.rds. Here we load and visualise the per-UF
 #    frailty estimates for the supplementary material.
 #    Avoids double-fitting and guarantees consistency with Table 2.
@@ -151,7 +151,7 @@ save_plot(p_blocks, "adv_A_sequential_cox", "advanced", w = 13, h = 8)
 message("\n  B. Frailty Effects — loading from cox_models.rds")
 
 cox_store   <- readRDS("output/data/cox_models.rds")
-cox_primary <- cox_store$primary   # Gamma-Frailty model (Table 2)
+cox_primary <- cox_store$primary   # Gamma-Frailty heterogeneity model
 df_frailty  <- read_csv("output/tables/frailty_by_uf_hospital.csv",
                           show_col_types = FALSE)
 
@@ -174,17 +174,17 @@ p_frailty <- df_frailty |>
                      expand = expansion(mult = c(0, 0.08))) +
   coord_flip() +
   labs(
-    title    = "Hospital-Level Frailty Effects by State \u2014 Primary Cox Model",
+    title    = "Hospital-Level Frailty Effects by State \u2014 Gamma-Frailty Model",
     subtitle = paste(
       "Values >1 indicate higher mortality than expected after covariate adjustment.",
-      "\nEstimates from the primary Gamma-Frailty Cox (Table 2) | HNSCC/SUS 2010-2023"
+      "\nEstimates from the supplementary Gamma-Frailty Cox | HNSCC/SUS 2010-2023"
     ),
     x        = NULL,
     y        = "exp(frailty) \u2014 Residual relative risk of centre (95% CI)",
     caption  = paste0(
       "Gamma frailty | \u03B8 = ", round(cox_store$frailty_theta, 4),
       " | Fitted in 04_survival_main.R and exported via cox_models.rds.\n",
-      "Adjusted for sex, age, race, region, stage, site, treatment, TTX. ",
+      "Adjusted for sex, age, race, stage, site, treatment, TTX. ",
       CAPTION_BASE
     )
   ) + theme_pub + theme(legend.position = "right")

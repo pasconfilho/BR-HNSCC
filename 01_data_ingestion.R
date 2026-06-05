@@ -42,7 +42,7 @@
 
 message("\n=== 01. DATA INGESTION ===")
 
-DATA_DIR <- "~/Desktop/SCIENCE/AJF/HNSCC3/download_tabwin_1774670332453"   # <-- EDIT THIS PATH
+DATA_DIR <- Sys.getenv("HNSCC_DATA_DIR", unset = "~/Documents/HNSCC/LAST VERSION_04062026/output/data")   # <-- EDIT THIS PATH or set HNSCC_DATA_DIR
 
 # =============================================================================
 #  LOAD RAW DATA
@@ -198,3 +198,4 @@ rm(rhc_raw)
 gc()
 message("\n  Raw data removed from memory.")
 message("  rhc_hnscc ready: ", format(nrow(rhc_hnscc), big.mark = ","), " records.")
+

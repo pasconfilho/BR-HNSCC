@@ -9,7 +9,7 @@
 #    source("run_pipeline.R")            # interactive R session
 #
 #  Prerequisites:
-#    1. Edit DATA_DIR in R/01_data_ingestion.R (line ~12)
+#    1. Edit DATA_DIR in files/01_data_ingestion.R or set HNSCC_DATA_DIR
 #    2. Install packages: see README.md § Installation
 #    3. R >= 4.2.0
 # =============================================================================
@@ -49,49 +49,49 @@ run_step <- function(step, path, description) {
 # =============================================================================
 
 # Step 00: Configuration — always sourced regardless of --from
-source("R/00_config.R")
+source("files/00_config.R")
 
 # Step 01: Load and filter IntegradorRHC .dbf files
-run_step(1, "R/01_data_ingestion.R",
+run_step(1, "files/01_data_ingestion.R",
          "Data Ingestion (load IntegradorRHC .dbf files)")
 
 # Step 02: Variable construction, site classification, cohort definition
 #          CRITICAL: C01 (base of tongue) correctly classified as Oropharynx.
-run_step(2, "R/02_feature_engineering.R",
+run_step(2, "files/02_feature_engineering.R",
          "Feature Engineering (variable construction, site classification)")
 
 # Step 03: Descriptive analyses — Table 1, referral bubble matrix
-run_step(3, "R/03_descriptive.R",
+run_step(3, "files/03_descriptive.R",
          "Descriptive Analyses (Table 1, referral matrix)")
 
 # Step 04: Global KM curves + multivariable Cox model
 #          Exports: cox_models.rds, ph_test_results.csv, *_rmst.csv
-run_step(4, "R/04_survival_main.R",
+run_step(4, "files/04_survival_main.R",
          "Survival Analyses — Global KM + Cox (PH test + RMST)")
 
 # Step 05: Site-stratified KM analyses (treatment × site, region × site, etc.)
-run_step(5, "R/05_site_stratified.R",
+run_step(5, "files/05_site_stratified.R",
          "Site-Stratified Analyses (KM per site × treatment/region/stage/exposure)")
 
 # Step 06: Choropleth maps, regional treatment access metrics, Moran's I
-run_step(6, "R/06_maps_and_disparities.R",
+run_step(6, "files/06_maps_and_disparities.R",
          "Maps and Disparities (choropleth, RT access, spatial autocorrelation)")
 
 # Step 07: Regional deep-dive analyses
-run_step(7, "R/07_regional_deep_dive.R",
+run_step(7, "files/07_regional_deep_dive.R",
          "Regional Deep-Dive (state-level decomposition)")
 
 # Step 08: Referral network SNA + regional decomposition (Sequential Cox, Moran's I)
 #          ML analyses (XGBoost, SHAP, K-means) and PSM removed from main paper scope.
 #          Produces: network_metrics.csv (required by step 09)
-run_step(8, "R/08_referral_network.R",
+run_step(8, "files/08_advanced_analyses.R",
          "Referral Network Analysis (SNA, Sequential Cox decomposition, Moran's I)")
 
 # Step 09: Sensitivity and robustness analyses
 #          Requires: cox_models.rds (step 04), network_metrics.csv (step 08),
 #                    state_metrics.csv (step 06)
 #          Includes: landmark, age-stratified, referral scatter, Lei dos 60 dias
-run_step(9, "R/09_sensitivity.R",
+run_step(9, "files/09_sensitivity.R",
          "Sensitivity Analyses (landmark, age-stratified, referral scatter, Lei 60 dias)")
 
 # =============================================================================
@@ -111,7 +111,8 @@ cat("  output/data/\n")
 cat("    rhc_hnscc_analytic.rds   -- analytic dataset (includes tx_adequate)\n")
 cat("    cox_models.rds           -- primary (Gamma-Frailty), fixed-effects, sensitivity Cox\n")
 cat("  output/tables/\n")
-cat("    table2_cox_primary.html  -- Table 2: Gamma-Frailty Cox HR table\n")
+cat("    table2_cox_primary.html  -- Table 2: Fixed-effects Cox HR table\n")
+cat("    s2_frailty_heterogeneity.html -- Supplementary: Gamma-Frailty Cox heterogeneity\n")
 cat("    s0_cox_fixed_effects.html -- Supp. S0: Fixed-effects Cox (PH diagnostics)\n")
 cat("    s1_cox_sensitivity.html  -- Supp. S1: Cox with tobacco + alcohol\n")
 cat("    frailty_by_uf_hospital.csv -- Per-UF frailty estimates (theta)\n")

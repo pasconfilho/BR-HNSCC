@@ -24,8 +24,10 @@
 #      RT + CT). str_detect() is required; integer matching is incorrect.
 #
 #   4. HISTOLOGY FILTER: Applied in 01_data_ingestion.R using
-#      str_sub(tipohist, 1, 4), retaining only morphology codes 8070–8077.
-#      No further histology filter is needed here.
+#      str_sub(tipohist, 1, 4), retaining invasive SCC 8070–8076 plus
+#      WHO-recognised SCC variants (8051, 8052, 8082–8084). Code 8077 is
+#      deliberately excluded as pre-malignant. No further histology filter is
+#      needed here.
 #
 #   5. TOBACCO/ALCOHOL MISSINGNESS: São Paulo hospitals show ~100%
 #      missingness for these variables (systematic non-reporting, not
@@ -42,49 +44,53 @@ message("\n=== 02. FEATURE ENGINEERING ===")
 
 rhc <- rhc_hnscc |>
   mutate(
-
+    
     # ── DATES ────────────────────────────────────────────────────────────────
-    dt_first_consult = dmy(datapricon),
-    dt_death         = dmy(dataobito),
-    dt_treatment     = dmy(datainitrt),
-    dt_diagnosis     = dmy(dtdiagno),
-
+    # quiet = TRUE suppresses the 'N failed to parse' warning that dmy()
+    # fires for every blank/NA death-date field (alive patients) and every
+    # missing treatment/consult date. Returning NA is the correct behaviour;
+    # the parse-failure counts are audited explicitly in the validation block.
+    dt_first_consult = dmy(datapricon, quiet = TRUE),
+    dt_death         = dmy(dataobito,  quiet = TRUE),
+    dt_treatment     = dmy(datainitrt, quiet = TRUE),
+    dt_diagnosis     = dmy(dtdiagno,   quiet = TRUE),
+    
     # Index date: first consultation; fallback to diagnosis date if missing
     dt_index = coalesce(dt_first_consult, dt_diagnosis),
     year_dx  = year(dt_index),
-
+    
     # ── OUTCOME (all-cause mortality) ─────────────────────────────────────────
     # Limitation: all-cause mortality, not cancer-specific. Competing risks
     # are addressed via landmark and age-stratified sensitivity analyses (09).
-    dt_exit      = coalesce(dt_death, DATA_CUTOFF),
-    event        = if_else(!is.na(dt_death), 1L, 0L),
+    dt_exit      = pmin(coalesce(dt_death, DATA_CUTOFF), DATA_CUTOFF),
+    event        = if_else(!is.na(dt_death) & dt_death <= DATA_CUTOFF, 1L, 0L),
     days_fu      = as.numeric(dt_exit - dt_index),
     years_fu     = days_fu / 365.25,
-
+    
     # ── TIME TO TREATMENT ─────────────────────────────────────────────────────
     # Days from index date to first recorded treatment initiation.
     # Lei 12.732/2012 mandates treatment within 60 days of diagnosis.
     days_to_tx = as.numeric(dt_treatment - dt_index),
-
+    
     ttx_cat = case_when(
-      days_to_tx <= 30 ~ "<=30 days",
-      days_to_tx <= 60 ~ "31-60 days",
-      days_to_tx <= 90 ~ "61-90 days",
+      days_to_tx >= 0 & days_to_tx <= 30 ~ "<=30 days",
+      days_to_tx > 30 & days_to_tx <= 60 ~ "31-60 days",
+      days_to_tx > 60 & days_to_tx <= 90 ~ "61-90 days",
       days_to_tx >  90 ~ ">90 days",
       TRUE             ~ NA_character_
     ) |> factor(levels = c("<=30 days", "31-60 days", "61-90 days", ">90 days")),
-
+    
     # ── SEX ───────────────────────────────────────────────────────────────────
     sex = case_when(
       sexo == 1 ~ "Male",
       sexo == 2 ~ "Female",
       TRUE      ~ NA_character_
     ) |> factor(levels = c("Male", "Female")),
-
+    
     # ── AGE ───────────────────────────────────────────────────────────────────
     # Raw field arrives as zero-padded string in some DBF versions ("050" = 50).
     age_num   = as.numeric(as.character(idade)),
-
+    
     age_group = case_when(
       age_num <  40 ~ "<40 years",
       age_num <  50 ~ "40-49 years",
@@ -93,8 +99,8 @@ rhc <- rhc_hnscc |>
       age_num >= 70 ~ ">=70 years",
       TRUE          ~ NA_character_
     ) |> factor(levels = c("<40 years","40-49 years","50-59 years",
-                            "60-69 years",">=70 years")),
-
+                           "60-69 years",">=70 years")),
+    
     # ── RACE / SKIN COLOR ─────────────────────────────────────────────────────
     # Self-reported per IBGE five-category classification.
     race_cat = case_when(
@@ -105,7 +111,7 @@ rhc <- rhc_hnscc |>
       racacor == 5 ~ "Indigenous",
       TRUE         ~ NA_character_
     ),
-
+    
     # Grouped: Black + Brown ("pardo") combined per Brazilian health equity
     # literature. Interpreted as predominantly reflecting socioeconomic
     # position rather than genetics in Brazil's highly admixed population.
@@ -115,7 +121,7 @@ rhc <- rhc_hnscc |>
       racacor %in% c(3, 5) ~ "Other",
       TRUE                  ~ NA_character_
     ) |> factor(levels = c("White", "Black/Brown", "Other")),
-
+    
     # ── EDUCATION ─────────────────────────────────────────────────────────────
     education = case_when(
       instruc == 1 ~ "None",
@@ -126,15 +132,15 @@ rhc <- rhc_hnscc |>
       instruc == 6 ~ "University",
       TRUE         ~ NA_character_
     ) |> factor(levels = c("None","Incomplete primary","Complete primary",
-                            "Secondary","Incomplete university","University")),
-
+                           "Secondary","Incomplete university","University")),
+    
     education_group = case_when(
       instruc %in% 1:3 ~ "Up to primary",
       instruc %in% 4:5 ~ "Secondary",
       instruc == 6     ~ "University",
       TRUE             ~ NA_character_
     ) |> factor(levels = c("Up to primary","Secondary","University")),
-
+    
     # ── MARITAL STATUS ────────────────────────────────────────────────────────
     marital = case_when(
       estconj == 1 ~ "Single",
@@ -144,7 +150,7 @@ rhc <- rhc_hnscc |>
       estconj == 5 ~ "Common-law union",
       TRUE         ~ NA_character_
     ),
-
+    
     # ── CLINICAL STAGING (TNM) ────────────────────────────────────────────────
     # CRITICAL: ESTADIAM stores sub-stages as character strings ("4A", "4B",
     # "4C"). Do NOT use numeric comparison or these will be mapped to Unknown.
@@ -156,13 +162,13 @@ rhc <- rhc_hnscc |>
       estadiam == "0"                                               ~ "0 (in situ)",
       TRUE                                                          ~ "Unknown"
     ) |> factor(levels = c("0 (in situ)","I","II","III","IV","Unknown")),
-
+    
     stage_group = case_when(
       stage %in% c("0 (in situ)","I","II") ~ "Early (0-II)",
       stage %in% c("III","IV")             ~ "Advanced (III-IV)",
       TRUE                                  ~ "Unknown"
     ) |> factor(levels = c("Early (0-II)","Advanced (III-IV)","Unknown")),
-
+    
     # ── TREATMENT MODALITY ────────────────────────────────────────────────────
     # PRITRATH is a concatenated string; each character = one modality.
     # Use str_detect(), NOT integer matching.
@@ -172,7 +178,7 @@ rhc <- rhc_hnscc |>
     had_ct       = str_detect(trt_raw, "4"),
     no_treatment = trt_raw == "1",
     tx_unknown   = trt_raw == "9" | is.na(pritrath),
-
+    
     treatment = case_when(
       tx_unknown                      ~ "Unknown",
       no_treatment                    ~ "None",
@@ -182,8 +188,8 @@ rhc <- rhc_hnscc |>
       !had_surgery & !had_rt & had_ct ~ "CT alone",
       TRUE                            ~ "Unknown"
     ) |> factor(levels = c("Surgery (+-adj)","CT+RT","RT alone",
-                            "CT alone","None","Unknown")),
-
+                           "CT alone","None","Unknown")),
+    
     # ── DISEASE STATUS AT END OF FIRST TREATMENT ──────────────────────────────
     response = case_when(
       estdfimt == 1 ~ "Complete remission",
@@ -194,7 +200,7 @@ rhc <- rhc_hnscc |>
       estdfimt == 6 ~ "Death",
       TRUE          ~ NA_character_
     ),
-
+    
     # ── REFERRAL SOURCE ───────────────────────────────────────────────────────
     referral = case_when(
       orienc == 1 ~ "SUS referral",
@@ -202,7 +208,7 @@ rhc <- rhc_hnscc |>
       orienc == 3 ~ "Self-referred",
       TRUE        ~ NA_character_
     ),
-
+    
     # ── DIAGNOSTIC BASIS ──────────────────────────────────────────────────────
     dx_basis = case_when(
       basmaimp == 1 ~ "Clinical",
@@ -214,7 +220,7 @@ rhc <- rhc_hnscc |>
       basmaimp == 7 ~ "Primary tumor histology",
       TRUE          ~ NA_character_
     ),
-
+    
     # ── REASON FOR NO TREATMENT ───────────────────────────────────────────────
     no_tx_reason = case_when(
       rzntr == 1 ~ "Refusal",
@@ -226,14 +232,14 @@ rhc <- rhc_hnscc |>
       rzntr == 7 ~ "Other",
       TRUE        ~ NA_character_
     ),
-
+    
     # ── FAMILY HISTORY OF CANCER ──────────────────────────────────────────────
     family_hx_cancer = case_when(
       histfamc == 1 ~ "Yes",
       histfamc == 2 ~ "No",
       TRUE          ~ NA_character_
     ),
-
+    
     # ── PRIOR DIAGNOSIS / TREATMENT ───────────────────────────────────────────
     prior_dx_tx = case_when(
       diagant == 1 ~ "No diagnosis / No treatment",
@@ -242,7 +248,7 @@ rhc <- rhc_hnscc |>
       diagant == 4 ~ "Other",
       TRUE         ~ NA_character_
     ),
-
+    
     # ── TOBACCO ───────────────────────────────────────────────────────────────
     # Value 4 = "not assessed" — treated as missing (not as "never").
     # WARNING: São Paulo hospitals record 100% missing (see audit below).
@@ -253,7 +259,7 @@ rhc <- rhc_hnscc |>
       tabagism == 4 ~ NA_character_,
       TRUE          ~ NA_character_
     ) |> factor(levels = c("Never","Former","Current")),
-
+    
     # ── ALCOHOL ───────────────────────────────────────────────────────────────
     alcohol = case_when(
       alcoolis == 1 ~ "Never",
@@ -262,7 +268,7 @@ rhc <- rhc_hnscc |>
       alcoolis == 4 ~ NA_character_,
       TRUE          ~ NA_character_
     ) |> factor(levels = c("Never","Former","Yes")),
-
+    
     # ── ANATOMICAL SITE ───────────────────────────────────────────────────────
     # Classification follows ICD-O/3 and Nascimento de Carvalho et al. (2025).
     #
@@ -276,19 +282,19 @@ rhc <- rhc_hnscc |>
       # Oral Cavity: C00 (lip), C02–C06 (oral tongue, floor of mouth,
       #              hard palate, other oral cavity). C01 EXCLUDED (see above).
       loctudet %in% c("C00", paste0("C", sprintf("%02d", 2:6))) ~ "Oral Cavity",
-
+      
       # Oropharynx: C01 (base of tongue), C09 (tonsil), C10 (oropharynx NOS)
       loctudet %in% c("C01", "C09", "C10")                     ~ "Oropharynx",
-
+      
       # Larynx: C32
       loctudet == "C32"                                         ~ "Larynx",
-
+      
       # Hypopharynx: C12 (piriform sinus), C13 (hypopharynx NOS)
       loctudet %in% c("C12", "C13")                            ~ "Hypopharynx",
-
+      
       # Nasopharynx: C11
       loctudet == "C11"                                        ~ "Nasopharynx",
-
+      
       # Other head and neck sites (retained for cohort description,
       # excluded from site-stratified analyses in 05_site_stratified.R)
       loctudet %in% c("C07","C08")                             ~ "Salivary Glands",
@@ -296,16 +302,16 @@ rhc <- rhc_hnscc |>
       loctudet %in% c("C30","C31")                             ~ "Nasal Cavity/Sinuses",
       TRUE                                                     ~ "Other"
     ) |> factor(levels = c("Oral Cavity","Oropharynx","Larynx","Hypopharynx",
-                            "Nasopharynx","Salivary Glands",
-                            "Nasal Cavity/Sinuses","Pharynx NOS","Other")),
-
+                           "Nasopharynx","Salivary Glands",
+                           "Nasal Cavity/Sinuses","Pharynx NOS","Other")),
+    
     # ── GEOGRAPHIC REGION ─────────────────────────────────────────────────────
     # estadres = UF of PATIENT RESIDENCE — correct variable for epidemiological
     #            regional analyses (region of need).
     # ufuh     = UF of TREATING HOSPITAL — used only for referral network analyses.
     uf_residence = str_trim(estadres),
     uf_hospital  = str_trim(ufuh),
-
+    
     # ── GEOGRAPHIC REGION — factor ordered with South as FIRST level ─────────────
     # South is the Cox reference category throughout the study. Rationale:
     #   (1) Highest infrastructure parity among Brazilian macro-regions.
@@ -319,30 +325,30 @@ rhc <- rhc_hnscc |>
     region = case_when(
       uf_residence %in% c("AC","AM","RO","RR","PA","AP","TO") ~ "North",
       uf_residence %in% c("MA","PI","CE","RN","PB","PE",
-                           "AL","SE","BA")                    ~ "Northeast",
+                          "AL","SE","BA")                    ~ "Northeast",
       uf_residence %in% c("MG","ES","RJ","SP")                ~ "Southeast",
       uf_residence %in% c("PR","SC","RS")                     ~ "South",
       uf_residence %in% c("MT","MS","GO","DF")                ~ "Central-West",
       TRUE                                                     ~ NA_character_
     ) |> factor(levels = c("South","North","Northeast",
-                            "Central-West","Southeast")),
-
+                           "Central-West","Southeast")),
+    
     region_hospital = case_when(
       uf_hospital %in% c("AC","AM","RO","RR","PA","AP","TO") ~ "North",
       uf_hospital %in% c("MA","PI","CE","RN","PB","PE",
-                          "AL","SE","BA")                    ~ "Northeast",
+                         "AL","SE","BA")                    ~ "Northeast",
       uf_hospital %in% c("MG","ES","RJ","SP")                ~ "Southeast",
       uf_hospital %in% c("PR","SC","RS")                     ~ "South",
       uf_hospital %in% c("MT","MS","GO","DF")                ~ "Central-West",
       TRUE                                                    ~ NA_character_
     ) |> factor(levels = c("South","North","Northeast",
-                            "Central-West","Southeast")),
-
+                           "Central-West","Southeast")),
+    
     # Flag: patient received treatment in a different region from their
     # home state — key indicator of inter-regional referral.
     treated_away = !is.na(region) & !is.na(region_hospital) &
-                   (region != region_hospital),
-
+      (region != region_hospital),
+    
     # ── DIAGNOSIS COHORT ──────────────────────────────────────────────────────
     cohort = case_when(
       year_dx %in% 2010:2012 ~ "2010-2012",
@@ -351,7 +357,7 @@ rhc <- rhc_hnscc |>
       year_dx %in% 2020:2023 ~ "2020-2023",
       TRUE                   ~ NA_character_
     ) |> factor(levels = c("2010-2012","2013-2015","2016-2019","2020-2023")),
-
+    
     # ── ADDITIONAL TUMOR CHARACTERISTICS ──────────────────────────────────────
     laterality = case_when(
       laterali == 1 ~ "Right",
@@ -359,20 +365,23 @@ rhc <- rhc_hnscc |>
       laterali == 3 ~ "Bilateral",
       TRUE          ~ NA_character_
     ),
-
+    
     multiple_primaries = case_when(
       maisumtu == 1 ~ FALSE,
       maisumtu == 2 ~ TRUE,
       TRUE          ~ NA
     )
-
+    
   ) |>
   # ── ELIGIBILITY FILTERS ────────────────────────────────────────────────────
   filter(
     !is.na(dt_index),    # must have an index date
     days_fu > 0,          # positive follow-up required (removes same-day exits)
-    days_fu <= 5114,      # cap at 14 years (> DATA_CUTOFF - min study entry)
-    year_dx >= 2010       # study period
+    days_fu <= 5114,      # secondary plausibility guard after date censoring
+    year_dx >= 2010,      # study period lower bound
+    year_dx <= 2023,      # study period upper bound
+    age_num >= 18,        # remove implausible paediatric registry ages
+    age_num <= 89         # remove extreme-age records with high competing-risk burden
   )
 
 # =============================================================================
@@ -408,19 +417,19 @@ rhc <- rhc_hnscc |>
 rhc <- rhc |>
   mutate(
     tx_adequate = case_when(
-
+      
       # Cannot assess: missing or non-standard site / unknown stage
       is.na(stage_group) | stage_group == "Unknown"                      ~ NA,
       is.na(site) | site %in% c("Other", "Pharynx NOS",
-                                  "Nasal Cavity/Sinuses",
-                                  "Salivary Glands")                     ~ NA,
-
+                                "Nasal Cavity/Sinuses",
+                                "Salivary Glands")                     ~ NA,
+      
       # No treatment or unknown treatment: never guideline-concordant
       no_treatment | tx_unknown                                           ~ FALSE,
-
+      
       # CT alone (no surgery, no RT): not curative in any HNSCC site per ESMO
       !had_surgery & !had_rt & had_ct                                     ~ FALSE,
-
+      
       # ── NASOPHARYNX ──────────────────────────────────────────────────────────
       # RT mandatory for all stages (radiotherapy-sensitive tumour).
       # Stage I: RT alone acceptable. Stages II-IV: concurrent CT+RT required.
@@ -428,7 +437,7 @@ rhc <- rhc |>
       site == "Nasopharynx" & stage_group == "Advanced (III-IV)" &
         had_rt & had_ct                                                   ~ TRUE,
       site == "Nasopharynx"                                               ~ FALSE,
-
+      
       # ── LARYNX ───────────────────────────────────────────────────────────────
       # Organ-preservation paradigm: RT or surgery acceptable at all stages.
       # Preferred for resectable III-IV: concurrent CT+RT (RTOG 91-11);
@@ -436,25 +445,25 @@ rhc <- rhc |>
       # distinguish these; RT | Surgery = concordant for all stages.
       site == "Larynx" & (had_rt | had_surgery)                          ~ TRUE,
       site == "Larynx"                                                    ~ FALSE,
-
+      
       # ── OROPHARYNX ───────────────────────────────────────────────────────────
       # Early (I-II): surgery or RT (de-intensification trials notwithstanding).
       # Advanced (III-IV): concurrent CT+RT or surgery ± adjuvant.
       # HPV status not available; concordance based on modality alone.
       site == "Oropharynx" & (had_rt | had_surgery)                      ~ TRUE,
       site == "Oropharynx"                                                ~ FALSE,
-
+      
       # ── ORAL CAVITY ──────────────────────────────────────────────────────────
       # Surgery gold standard; RT alone acceptable for unresectable/refused.
       # Adjuvant RT/CT-RT for high-risk features (not visible in registry).
       site == "Oral Cavity" & (had_surgery | had_rt)                     ~ TRUE,
       site == "Oral Cavity"                                               ~ FALSE,
-
+      
       # ── HYPOPHARYNX ──────────────────────────────────────────────────────────
       # Surgery or RT-based treatment; concurrent CT+RT preferred for advanced.
       site == "Hypopharynx" & (had_surgery | had_rt)                     ~ TRUE,
       site == "Hypopharynx"                                               ~ FALSE,
-
+      
       # Catch-all for any remaining named site with active RT or surgery
       (had_surgery | had_rt)                                              ~ TRUE,
       TRUE                                                                ~ FALSE
@@ -492,6 +501,53 @@ write_csv(
 )
 
 
+
+# =============================================================================
+#  DATE PARSE AUDIT  (replaces the suppressed dmy() warnings)
+#  These counts confirm that the quiet = TRUE suppression above is hiding only
+#  expected NA values (alive patients, untreated patients) and not genuine
+#  parse failures. Investigate any unexpected NA counts.
+# =============================================================================
+
+message("\n  --- Date Parse Audit ---")
+message("  dt_death       : ",
+        sum(!is.na(rhc$dt_death)),      " valid | ",
+        sum(is.na(rhc$dt_death)),       " NA (alive or missing death date)")
+message("  dt_first_consult: ",
+        sum(!is.na(rhc$dt_first_consult)), " valid | ",
+        sum(is.na(rhc$dt_first_consult)),  " NA (fallback to dt_diagnosis used)")
+message("  dt_treatment   : ",
+        sum(!is.na(rhc$dt_treatment)),  " valid | ",
+        sum(is.na(rhc$dt_treatment)),   " NA (untreated or date not recorded)")
+message("  dt_diagnosis   : ",
+        sum(!is.na(rhc$dt_diagnosis)),  " valid | ",
+        sum(is.na(rhc$dt_diagnosis)),   " NA")
+message("  dt_index       : ",
+        sum(!is.na(rhc$dt_index)),      " valid | ",
+        sum(is.na(rhc$dt_index)),       " NA (excluded by eligibility filter)")
+
+# Validate: every remaining record must have a valid dt_exit
+n_bad_exit <- sum(is.na(rhc$dt_exit))
+if (n_bad_exit > 0L)
+  stop("VALIDATION FAILED: ", n_bad_exit,
+       " records have NA dt_exit. Check administrative censoring logic.")
+message("  PASS: All ", format(nrow(rhc), big.mark = ","),
+        " records have a valid dt_exit (event or administratively censored).")
+
+# Validate: event=1 only if death within study window
+n_post_cutoff <- sum(rhc$event == 1L & !is.na(rhc$dt_death) &
+                       rhc$dt_death > DATA_CUTOFF, na.rm = TRUE)
+if (n_post_cutoff > 0L)
+  stop("VALIDATION FAILED: ", n_post_cutoff,
+       " post-cutoff deaths coded as event=1. Check pmin() censoring fix.")
+message("  PASS: Zero post-cutoff deaths coded as events (", DATA_CUTOFF, ").")
+
+# Validate: no negative follow-up survived eligibility filter
+n_neg_fu <- sum(rhc$days_fu <= 0, na.rm = TRUE)
+if (n_neg_fu > 0L)
+  stop("VALIDATION FAILED: ", n_neg_fu,
+       " records with days_fu <= 0 survived the eligibility filter.")
+message("  PASS: All records have positive follow-up (days_fu > 0).\n")
 
 message("\n  --- Analytic Cohort Summary ---")
 message("  Total records : ", format(nrow(rhc), big.mark = ","))
@@ -599,3 +655,4 @@ message("\n  Analytic dataset saved:")
 message("    output/data/rhc_hnscc_analytic.rds")
 message("    output/data/rhc_hnscc_analytic.csv")
 message("  Records: ", format(nrow(rhc), big.mark = ","))
+
